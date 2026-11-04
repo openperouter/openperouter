@@ -1087,7 +1087,7 @@ func TestAPItoHostConfig(t *testing.T) {
 				L3Passthrough: tt.l3Passthrough,
 			}
 
-			gotHostConfig, err := APItoHostConfig(tt.nodeIndex, tt.targetNS, apiConfig)
+			gotHostConfig, err := APItoHostConfig(tt.nodeIndex, tt.targetNS, nil, apiConfig)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("APItoHostConfig() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -1336,7 +1336,7 @@ func TestAPItoHostConfigAddressFamily(t *testing.T) {
 				L2VNIs: l2VNIs,
 			}
 
-			got, err := APItoHostConfig(0, "namespace", apiConfig)
+			got, err := APItoHostConfig(0, "namespace", nil, apiConfig)
 			checkAddressFamilyResult(t, got, err, tt.wantErr, tt.wantVTEPIP, tt.l3VNI != nil, tt.l2VNI != nil)
 		})
 	}
@@ -1473,7 +1473,7 @@ func TestAPItoHostConfigCNIInterfaces(t *testing.T) {
 				Underlays: tt.underlays,
 			}
 
-			got, err := APItoHostConfig(0, "namespace", apiConfig)
+			got, err := APItoHostConfig(0, "namespace", nil, apiConfig)
 			if tt.wantErr != "" {
 				if err == nil {
 					t.Fatalf("expected error containing %q, got nil", tt.wantErr)
@@ -1518,7 +1518,7 @@ func TestAPItoHostConfigAcceleratedConfig(t *testing.T) {
 		},
 	}
 
-	got, err := APItoHostConfig(0, "namespace", apiConfig)
+	got, err := APItoHostConfig(0, "namespace", nil, apiConfig)
 	if err != nil {
 		t.Fatalf("APItoHostConfig() unexpected error: %v", err)
 	}
@@ -1905,7 +1905,7 @@ func TestAPItoHostConfigL2Trunks(t *testing.T) {
 	trunk := sriovTrunk("workloads", "enp1s0", 1)
 	trunk.Spec.SRIOV.AcceleratedConfig = &v1alpha1.AcceleratedConfig{RXQueues: new(int32(4)), QSize: new(int32(2048))}
 
-	got, err := APItoHostConfig(0, "namespace", APIConfigData{
+	got, err := APItoHostConfig(0, "namespace", nil, APIConfigData{
 		Underlays: []v1alpha1.Underlay{underlay},
 		L2VNIs:    []v1alpha1.L2VNI{trunkL2VNI("tenant-a", 100, "workloads", 33)},
 		L2Trunks:  []v1alpha1.L2Trunk{trunk},

@@ -83,7 +83,12 @@ func (g *GroutDatapathConfigurator) Configure(ctx context.Context, config interf
 		L2Trunks:      config.L2Trunks,
 		L3Passthrough: config.L3Passthrough,
 	}
-	hostConfig, err := conversion.APItoHostConfig(config.nodeIndex, config.targetNamespace, apiConfig)
+	hostConfig, err := conversion.APItoHostConfig(
+		config.nodeIndex,
+		config.targetNamespace,
+		currentUnderlayIfaces,
+		apiConfig,
+	)
 	if err != nil {
 		return fmt.Errorf("failed to convert config to host configuration: %w", err)
 	}
