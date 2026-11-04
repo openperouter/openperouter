@@ -31,7 +31,12 @@ type tunnelVtepIPs struct {
 	forL2VNIs map[string]string
 }
 
-func APItoHostConfig(nodeIndex int, targetNS string, apiConfig APIConfigData) (HostConfigData, error) {
+func APItoHostConfig(
+	nodeIndex int,
+	targetNS string,
+	currentUnderlayIfaces []hostnetwork.UnderlayInterface,
+	apiConfig APIConfigData,
+) (HostConfigData, error) {
 	err := validateAPIConfigData(apiConfig)
 	e := NoUnderlaysError("")
 	if err != nil && errors.As(err, &e) {
@@ -73,6 +78,7 @@ func APItoHostConfig(nodeIndex int, targetNS string, apiConfig APIConfigData) (H
 			Underlay: hostnetwork.UnderlayParams{
 				TargetNS:           targetNS,
 				UnderlayInterfaces: underlayInterfaces,
+				ExistingInterfaces: currentUnderlayIfaces,
 			},
 			L3VNIs:        []hostnetwork.L3VNIParams{},
 			L2VNIs:        []hostnetwork.L2VNIParams{},
@@ -135,6 +141,7 @@ func APItoHostConfig(nodeIndex int, targetNS string, apiConfig APIConfigData) (H
 		Underlay: hostnetwork.UnderlayParams{
 			TargetNS:           targetNS,
 			UnderlayInterfaces: underlayInterfaces,
+			ExistingInterfaces: currentUnderlayIfaces,
 			TunnelEndpoint:     &underlayConfigTunnelEndpoint,
 		},
 		L3VNIs:        l3VNIs,
