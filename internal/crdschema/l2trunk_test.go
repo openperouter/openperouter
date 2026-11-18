@@ -25,6 +25,11 @@ func TestL2TrunkSchema(t *testing.T) {
 			spec: map[string]any{"type": "Host", "hostMaster": linuxBridgeHostMaster("External")},
 		},
 		{
+			name: "host type with sriov", kind: "L2Trunk",
+			spec:    map[string]any{"type": "Host", "sriov": trunkSRIOV("enp1s0", 1)},
+			wantErr: "type/config mismatch: sriov must be set if and only if type is 'SRIOV'",
+		},
+		{
 			name: "hostMaster with SR-IOV type", kind: "L2Trunk",
 			spec: map[string]any{
 				"type": "SRIOV", "sriov": trunkSRIOV("enp1s0", 1),

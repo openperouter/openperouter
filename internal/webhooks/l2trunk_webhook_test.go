@@ -41,13 +41,13 @@ func TestValidateL2Trunk(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "unsupported", Namespace: "default"},
 				Spec:       v1alpha1.L2TrunkSpec{Type: "Foo"},
 			},
-			wantErr: `L2Trunk/unsupported: unsupported L2Trunk type "Foo"`,
+			wantErr: `L2Trunk/unsupported: unsupported type "Foo" for L2Trunk "unsupported"`,
 		},
 		{
 			name:     "different VF of the same PF",
 			existing: []*v1alpha1.L2Trunk{webhookSRIOVTrunk("a", 1, nil)},
 			newTrunk: webhookSRIOVTrunk("b", 2, nil),
-			wantErr:  `L2Trunk/b: PF enp1s0 is already used by L2Trunk a`,
+			wantErr:  `L2Trunk/b: PF enp1s0 is already used by L2Trunk default/a`,
 		},
 		{
 			name:     "update keeps its own VF",
