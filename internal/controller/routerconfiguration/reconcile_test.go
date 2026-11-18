@@ -15,6 +15,7 @@ import (
 	"github.com/openperouter/openperouter/internal/conversion"
 	openpeerrors "github.com/openperouter/openperouter/internal/errors"
 	"github.com/openperouter/openperouter/internal/frr"
+	"github.com/stretchr/testify/require"
 )
 
 var noopUpdater = frr.ConfigUpdater(func(_ context.Context, _ string) error {
@@ -972,4 +973,65 @@ func (k *kernelRecordingConfigurator) Configure(_ context.Context, config interf
 
 func (k *kernelRecordingConfigurator) InterfaceNameForFRR(name string) string {
 	return name
+}
+
+// All openperouter CRs live in the namespace where the operator is deployed
+// (openperouter-system), so the fixtures use a single namespace.
+func TestFilterL2VNIsWithMissingTrunk(t *testing.T) {
+	const namespace = "openperouter-system"
+
+	trunk := v1alpha1.L2Trunk{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "workloads"}}
+
+	openperouterL2VNI := func(name string, vni int32, trunkName string, tag int32) v1alpha1.L2VNI {
+		l2 := trunkL2VNI(name, vni, trunkName, tag)
+		l2.Namespace = namespace
+		return l2
+	}
+	standalone := v1alpha1.L2VNI{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "standalone"},
+		Spec:       v1alpha1.L2VNISpec{VNI: 10300},
+	}
+	attached := openperouterL2VNI("attached", 10100, "workloads", 100)
+	missing := openperouterL2VNI("missing", 10200, "gone", 200)
+
+	tests := []struct {
+		name         string
+		l2vnis       []v1alpha1.L2VNI
+		trunks       []v1alpha1.L2Trunk
+		want         []v1alpha1.L2VNI
+		wantFailures []v1alpha1.FailedResource
+	}{
+		{
+			name:   "referenced trunk is valid",
+			l2vnis: []v1alpha1.L2VNI{attached, standalone},
+			trunks: []v1alpha1.L2Trunk{trunk},
+			want:   []v1alpha1.L2VNI{attached, standalone},
+		},
+		{
+			name:   "missing trunk is rejected",
+			l2vnis: []v1alpha1.L2VNI{missing},
+			trunks: []v1alpha1.L2Trunk{trunk},
+			want:   []v1alpha1.L2VNI{},
+			wantFailures: []v1alpha1.FailedResource{{
+				Kind:    openpeerrors.KindL2VNI,
+				Name:    "missing",
+				Reason:  v1alpha1.FailedResourceReasonDependencyFailed,
+				Message: `referenced L2Trunk "gone" not found`,
+			}},
+		},
+		{
+			name:   "standalone L2VNI is kept",
+			l2vnis: []v1alpha1.L2VNI{standalone},
+			trunks: nil,
+			want:   []v1alpha1.L2VNI{standalone},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			valid, err := filterL2VNIsWithMissingTrunk(tt.l2vnis, tt.trunks)
+			require.Equal(t, tt.want, valid)
+			require.Equal(t, tt.wantFailures, openpeerrors.CollectFailures(err))
+		})
+	}
 }

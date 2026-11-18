@@ -62,6 +62,9 @@ func (r *MirrorController) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		mirrorErrors = append(mirrorErrors, err)
 	}
 
+	// Mirror the trunks after the L2VNIs so a shrunk config deletes the VNIs
+	// first; otherwise the L2Trunk delete webhook warns about VNIs that this
+	// same reconcile removes just after.
 	if err := r.mirrorAndClean(ctx, &v1alpha1.L2TrunkList{}, toObjects(staticConfig.L2Trunks), logger, "l2trunk"); err != nil {
 		mirrorErrors = append(mirrorErrors, err)
 	}

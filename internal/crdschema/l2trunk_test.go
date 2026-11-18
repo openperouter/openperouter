@@ -21,8 +21,8 @@ func TestL2TrunkSchema(t *testing.T) {
 			name: "host type", kind: "L2Trunk", spec: map[string]any{"type": "Host"},
 		},
 		{
-			name: "host type with hostMaster", kind: "L2Trunk",
-			spec: map[string]any{"type": "Host", "hostMaster": linuxBridgeHostMaster("External")},
+			name: "host type with a host master", kind: "L2Trunk",
+			spec: map[string]any{"type": "Host", "hostMaster": trunkHostMaster("External")},
 		},
 		{
 			name: "host type with sriov", kind: "L2Trunk",
@@ -30,11 +30,9 @@ func TestL2TrunkSchema(t *testing.T) {
 			wantErr: "type/config mismatch: sriov must be set if and only if type is 'SRIOV'",
 		},
 		{
-			name: "hostMaster with SR-IOV type", kind: "L2Trunk",
-			spec: map[string]any{
-				"type": "SRIOV", "sriov": trunkSRIOV("enp1s0", 1),
-				"hostMaster": linuxBridgeHostMaster("External"),
-			},
+			name: "SRIOV with a host master", kind: "L2Trunk",
+			spec: map[string]any{"type": "SRIOV", "sriov": trunkSRIOV("enp1s0", 1),
+				"hostMaster": trunkHostMaster("External")},
 			wantErr: "hostMaster can only be set when type is 'Host'",
 		},
 		{
@@ -90,13 +88,13 @@ func TestL2TrunkSchema(t *testing.T) {
 		},
 		{
 			name: "standalone managed bridge", kind: "L2VNI",
-			spec: map[string]any{"vni": int64(100), "hostMaster": linuxBridgeHostMaster("Managed")},
+			spec: map[string]any{"vni": int64(100), "hostMaster": trunkHostMaster("Managed")},
 		},
 		{
 			name: "trunk with hostMaster", kind: "L2VNI",
 			spec: map[string]any{
 				"vni": int64(100), "trunk": trunkReference("workloads", 100),
-				"hostMaster": linuxBridgeHostMaster("External"),
+				"hostMaster": trunkHostMaster("External"),
 			},
 			wantErr: "hostMaster and trunk are mutually exclusive",
 		},
@@ -220,7 +218,7 @@ func TestTrunkImmutability(t *testing.T) {
 		},
 		{
 			name: "change hostMaster", kind: "L2Trunk",
-			oldSpec: map[string]any{"type": "Host", "hostMaster": linuxBridgeHostMaster("External")},
+			oldSpec: map[string]any{"type": "Host", "hostMaster": trunkHostMaster("External")},
 			newSpec: map[string]any{"type": "Host", "hostMaster": map[string]any{
 				"type":        "LinuxBridge",
 				"linuxBridge": map[string]any{"lifecycle": "External", "name": "br-other"},
@@ -229,7 +227,7 @@ func TestTrunkImmutability(t *testing.T) {
 		},
 		{
 			name: "remove hostMaster", kind: "L2Trunk",
-			oldSpec: map[string]any{"type": "Host", "hostMaster": linuxBridgeHostMaster("External")},
+			oldSpec: map[string]any{"type": "Host", "hostMaster": trunkHostMaster("External")},
 			newSpec: map[string]any{"type": "Host"},
 			wantErr: "hostMaster is immutable",
 		},
@@ -255,7 +253,7 @@ func TestTrunkImmutability(t *testing.T) {
 	}
 }
 
-func linuxBridgeHostMaster(lifecycle string) map[string]any {
+func trunkHostMaster(lifecycle string) map[string]any {
 	bridge := map[string]any{"lifecycle": lifecycle}
 	if lifecycle == "External" {
 		bridge["name"] = "br-workloads"
