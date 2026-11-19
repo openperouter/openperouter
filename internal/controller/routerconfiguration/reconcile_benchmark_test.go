@@ -30,6 +30,21 @@ type benchmarkScenario struct {
 var benchmarkScenarios = []benchmarkScenario{
 	{name: "vxlan", directory: "testdata/benchmarks/vxlan"},
 	{name: "vxlan-srv6", directory: "testdata/benchmarks/vxlan-srv6"},
+	{name: "vxlan-trunk", directory: "testdata/benchmarks/vxlan-trunk"},
+}
+
+// TestBenchmarkScenarioSupport reports the scenarios the code under test can
+// load, one OPENPEROUTER_BENCHMARK_SUPPORTED=<name> line per scenario.
+// check-benchmark runs it against both binaries and keeps only the scenarios
+// they share, so a baseline that predates a fixture's API still compares.
+func TestBenchmarkScenarioSupport(t *testing.T) {
+	for _, scenario := range benchmarkScenarios {
+		if _, err := loadBenchmarkScenario(scenario); err != nil {
+			t.Logf("scenario %s is not supported by this revision: %v", scenario.name, err)
+			continue
+		}
+		fmt.Printf("OPENPEROUTER_BENCHMARK_SUPPORTED=%s\n", scenario.name)
+	}
 }
 
 func BenchmarkReconcile(b *testing.B) {
