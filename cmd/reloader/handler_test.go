@@ -70,6 +70,34 @@ func TestHandler(t *testing.T) {
 	}
 }
 
+func TestSRv6SourceHandler(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		err    error
+		status int
+	}{
+		{http.MethodPost, nil, http.StatusMethodNotAllowed},
+		{http.MethodGet, errors.New("zebra unavailable"), http.StatusServiceUnavailable},
+		{http.MethodGet, nil, http.StatusOK},
+	} {
+		calls := 0
+		response := httptest.NewRecorder()
+		srv6SourceHandler(func(command string) (string, error) {
+			calls++
+			if command != "show segment-routing srv6 manager json" {
+				t.Errorf("unexpected command %q", command)
+			}
+			return "{}", tc.err
+		})(response, httptest.NewRequest(tc.method, "/srv6-source", nil))
+		if response.Code != tc.status || (calls == 1) != (tc.method == http.MethodGet) {
+			t.Errorf("%s: status=%d calls=%d", tc.method, response.Code, calls)
+		}
+		if tc.status == http.StatusOK && response.Body.String() != "{}" {
+			t.Errorf("unexpected body %q", response.Body)
+		}
+	}
+}
+
 func TestRemoveFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reload.sock")
 

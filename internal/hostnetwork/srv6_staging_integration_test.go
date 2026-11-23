@@ -18,6 +18,90 @@ import (
 )
 
 var _ = Describe("SRv6 staging recovery", func() {
+	DescribeTable("rejects incomplete recovery coverage after a cleared source", func(removeTerminal bool) {
+		const vrfName = "red"
+		ns := newGuardNamespace()
+		path := fmt.Sprintf("/proc/self/fd/%d", ns)
+		config := &SRv6Isolation{Source: "2001:db8::1", UnderlayTable: 254,
+			RemoteLocatorPrefixes: []string{"fc00:20::/48", "fc00:30::/48"}}
+		Expect(ReconcileSRv6Isolation(path, []L3VPNParams{{VRF: vrfName, RoutingIsolation: config}})).To(Succeed())
+		legacy := []L3VPNParams{{VRF: vrfName}}
+		next := net.ParseIP("2001:db8::2")
+		Expect(StageSRv6Isolation(path, legacy, next, nil)).To(Succeed())
+		var before []isolationPolicyRule
+		Expect(netnamespace.In(ns, func() error {
+			if removeTerminal {
+				rules, err := listIsolationPolicyRules()
+				if err != nil {
+					return err
+				}
+				removed := false
+				for _, entry := range rules {
+					rule := entry.rule
+					if ownedIsolationPolicyRule(entry) && rule.Src.IP.Equal(next) && rule.IifName == vrfName &&
+						rule.Type == unix.FR_ACT_UNREACHABLE && rule.Dst.String() == "fc00:30::/48" {
+						Expect(netlink.RuleDel(&rule)).To(Succeed())
+						removed = true
+					}
+				}
+				Expect(removed).To(BeTrue())
+			} else {
+				next = net.ParseIP("2001:db8::3")
+			}
+			Expect(setSRv6TunnelSource(net.IPv6zero)).To(Succeed())
+			var err error
+			before, err = listIsolationPolicyRules()
+			return err
+		})).To(Succeed())
+		for range 2 {
+			Expect(StageSRv6Isolation(path, legacy, next, nil)).To(MatchError(ContainSubstring("lacks a complete SRv6 exception pair")))
+			Expect(netnamespace.In(ns, func() error {
+				Expect(listIsolationPolicyRules()).To(Equal(before))
+				Expect(getSRv6TunnelSource()).To(Equal(net.IPv6zero))
+				return nil
+			})).To(Succeed())
+		}
+	}, Entry("missing desired terminal", true), Entry("unstaged desired source", false))
+
+	It("keeps both staged sources if Zebra still reports the old source during Prepare", func() {
+		ns := newGuardNamespace()
+		path := fmt.Sprintf("/proc/self/fd/%d", ns)
+		config := &SRv6Isolation{Source: "2001:db8::1", UnderlayTable: 254, RemoteLocatorPrefixes: []string{"fc00:20::/48"}}
+		old := net.ParseIP(config.Source)
+		next := net.ParseIP("2001:db8::2")
+		vpn := L3VPNParams{VRF: "red"}
+		Expect(ReconcileSRv6Isolation(path, []L3VPNParams{{VRF: vpn.VRF, RoutingIsolation: config}})).To(Succeed())
+		legacy := []L3VPNParams{vpn}
+		Expect(StageSRv6Isolation(path, legacy, next, nil)).To(Succeed())
+		Expect(netnamespace.In(ns, func() error {
+			Expect(getSRv6TunnelSource()).To(Equal(old.To16()))
+			return nil
+		})).To(Succeed())
+		Expect(PrepareSRv6Isolation(path, legacy, next)).To(Succeed())
+		Expect(netnamespace.In(ns, func() error {
+			expectStagedSourcePairs(vpn.VRF, config.RemoteLocatorPrefixes, old.String(), next.String())
+			Expect(getSRv6TunnelSource()).To(Equal(old.To16()))
+			return setSRv6TunnelSource(next)
+		})).To(Succeed())
+		// Attachment setup has not removed the guards. Finish and a subsequent
+		// controller attempt must still protect the intended source.
+		Expect(FinishSRv6Isolation(path, legacy, next)).To(Succeed())
+		Expect(StageSRv6Isolation(path, legacy, next, nil)).To(Succeed())
+		Expect(netnamespace.In(ns, func() error {
+			expectStagedSourcePairs(vpn.VRF, config.RemoteLocatorPrefixes, next.String())
+			return nil
+		})).To(Succeed())
+		Expect((&VNIConfigurator{ns: ns}).SetupL3VPN(context.Background(), vpn)).To(Succeed())
+		Expect(FinishSRv6Isolation(path, legacy, next)).To(Succeed())
+		Expect(netnamespace.In(ns, func() error {
+			current, err := listIsolationPolicyRules()
+			Expect(err).To(Succeed())
+			Expect(ownedIsolationRules(current)).To(BeEmpty())
+			Expect(getSRv6TunnelSource()).To(Equal(next.To16()))
+			return nil
+		})).To(Succeed())
+	})
+
 	It("allows existing large configurations to retire without reserving another rotation", func() {
 		ns := newGuardNamespace()
 		path := fmt.Sprintf("/proc/self/fd/%d", ns)
@@ -42,7 +126,7 @@ var _ = Describe("SRv6 staging recovery", func() {
 			return setSRv6TunnelSource(source)
 		})).To(Succeed())
 		legacy := []L3VPNParams{{VRF: "red"}, {VRF: "blue"}}
-		Expect(StageSRv6Isolation(path, legacy, source)).To(Succeed())
+		Expect(StageSRv6Isolation(path, legacy, source, nil)).To(Succeed())
 		Expect(PrepareSRv6Isolation(path, legacy, source)).To(Succeed())
 		for _, vpn := range legacy {
 			Expect((&VNIConfigurator{ns: ns}).SetupL3VPN(context.Background(), vpn)).To(Succeed())
@@ -68,7 +152,7 @@ var _ = Describe("SRv6 staging recovery", func() {
 		active := config.Source
 		for _, next := range []string{"2001:db8::2", "2001:db8::3", "2001:db8::4", "2001:db8::1"} {
 			config.Source = next
-			Expect(StageSRv6Isolation(path, vpns, net.ParseIP(next))).To(Succeed())
+			Expect(StageSRv6Isolation(path, vpns, net.ParseIP(next), getSRv6TunnelSource)).To(Succeed())
 			Expect(netnamespace.In(ns, func() error {
 				Expect(getSRv6TunnelSource()).To(Equal(net.ParseIP(active).To16()))
 				expectStagedSourcePairs(vpns[0].VRF, config.RemoteLocatorPrefixes, active, next)
@@ -103,14 +187,14 @@ var _ = Describe("SRv6 staging recovery", func() {
 			return err
 		})).To(Succeed())
 		vpns := []L3VPNParams{{VRF: "red", RoutingIsolation: red}, {VRF: "blue", RoutingIsolation: &blue}}
-		Expect(StageSRv6Isolation(path, vpns, net.ParseIP(red.Source))).To(MatchError(ContainSubstring("source rotation")))
+		Expect(StageSRv6Isolation(path, vpns, net.ParseIP(red.Source), nil)).To(MatchError(ContainSubstring("source rotation")))
 		Expect(netnamespace.In(ns, func() error {
 			Expect(listIsolationPolicyRules()).To(Equal(before))
 			return nil
 		})).To(Succeed())
 	})
 
-	DescribeTable("retires dedicated guards before staging a shared main lookup", func(rollback bool) {
+	DescribeTable("retires dedicated guards before staging a shared main lookup", func(rollback bool, mainPrefix string) {
 		ns := newGuardNamespace()
 		path := fmt.Sprintf("/proc/self/fd/%d", ns)
 		red := &SRv6Isolation{Source: "2001:db8::1", UnderlayTable: 701, RemoteLocatorPrefixes: []string{"fc00:20::/48"}}
@@ -118,6 +202,7 @@ var _ = Describe("SRv6 staging recovery", func() {
 		Expect(ReconcileSRv6Isolation(path, originalVPNs)).To(Succeed())
 		blue := *red
 		blue.UnderlayTable = 254
+		blue.RemoteLocatorPrefixes = []string{mainPrefix}
 		next := []L3VPNParams{{VRF: "red"}, {VRF: "blue", RoutingIsolation: &blue}}
 		var before []isolationPolicyRule
 		Expect(netnamespace.In(ns, func() error { var err error; before, err = listIsolationPolicyRules(); return err })).To(Succeed())
@@ -130,10 +215,19 @@ var _ = Describe("SRv6 staging recovery", func() {
 			}
 			return original(route)
 		}
-		Expect(errors.Is(StageSRv6Isolation(path, next, net.ParseIP(red.Source)), unix.EPERM)).To(BeTrue())
+		Expect(errors.Is(StageSRv6Isolation(path, next, net.ParseIP(red.Source), nil), unix.EPERM)).To(BeTrue())
 		guardRouteDel = original
+		Expect(netnamespace.In(ns, func() error {
+			vrf, err := lookupVRF("red")
+			if err != nil {
+				return err
+			}
+			Expect(listVRFDefaultGuards(vrfDefaultGuard(vrf.Table, netlink.FAMILY_V4))).To(BeEmpty())
+			Expect(listVRFDefaultGuards(vrfDefaultGuard(vrf.Table, netlink.FAMILY_V6))).To(HaveLen(1))
+			return nil
+		})).To(Succeed())
 		if rollback {
-			Expect(StageSRv6Isolation(path, originalVPNs, net.ParseIP(red.Source))).To(Succeed())
+			Expect(StageSRv6Isolation(path, originalVPNs, net.ParseIP(red.Source), nil)).To(Succeed())
 			Expect(ReconcileSRv6Isolation(path, originalVPNs)).To(Succeed())
 			Expect(netnamespace.In(ns, func() error {
 				vrf, err := lookupVRF("red")
@@ -147,7 +241,7 @@ var _ = Describe("SRv6 staging recovery", func() {
 			})).To(Succeed())
 			return
 		}
-		Expect(StageSRv6Isolation(path, next, net.ParseIP(red.Source))).To(Succeed())
+		Expect(StageSRv6Isolation(path, next, net.ParseIP(red.Source), nil)).To(Succeed())
 		Expect(netnamespace.In(ns, func() error {
 			vrf, err := lookupVRF("red")
 			if err != nil {
@@ -156,6 +250,22 @@ var _ = Describe("SRv6 staging recovery", func() {
 			for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
 				Expect(listVRFDefaultGuards(vrfDefaultGuard(vrf.Table, family))).To(BeEmpty())
 			}
+			rules, err := listIsolationPolicyRules()
+			if err != nil {
+				return err
+			}
+			// A local packet for the new locator must reach main even before Prepare.
+			var first *netlink.Rule
+			for _, entry := range rules {
+				rule := entry.rule
+				if ownedIsolationPolicyRule(entry) && rule.IifName == "lo" &&
+					rule.Dst.Contains(net.ParseIP("fc00:20:0:1::1")) && (first == nil || rule.Priority < first.Priority) {
+					first = &rule
+				}
+			}
+			Expect(first).NotTo(BeNil())
+			Expect(first.Type).To(Equal(uint8(unix.FR_ACT_TO_TBL)))
+			Expect(first.Table).To(Equal(254))
 			return nil
 		})).To(Succeed())
 		for range 2 {
@@ -167,7 +277,8 @@ var _ = Describe("SRv6 staging recovery", func() {
 			expectStagedSourcePairs("blue", blue.RemoteLocatorPrefixes, blue.Source)
 			return verifySRv6Isolation("blue", blue)
 		})).To(Succeed())
-	}, Entry("retry", false), Entry("rollback desired after partial guard removal", true))
+	}, Entry("retry", false, "fc00:20::/48"), Entry("nested main prefix", false, "fc00:20:0:1::/64"),
+		Entry("rollback desired after partial guard removal", true, "fc00:20::/48"))
 
 	It("keeps a non-VRF link when allocating its replacement table fails", func() {
 		ns := newGuardNamespace()

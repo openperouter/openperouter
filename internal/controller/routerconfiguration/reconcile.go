@@ -33,6 +33,12 @@ type DatapathConfigurator interface {
 func Reconcile(ctx context.Context, apiConfig conversion.APIConfigData, nodeIndex int, logLevel string,
 	frrConfigPath, targetNamespace string, updater frr.ConfigUpdater,
 	datapathConfigurator DatapathConfigurator, frrConfigurator frrConfiguratorType) error {
+	// Stage, reload and source confirmation share the same kernel datapath.
+	kernel, isKernel := datapathConfigurator.(*KernelDatapathConfigurator)
+	if isKernel {
+		kernel.reconcileMu.Lock()
+		defer kernel.reconcileMu.Unlock()
+	}
 	normalizeConfig(&apiConfig)
 	if err := conversion.ValidateUnderlays(apiConfig.Underlays); err != nil {
 		return fmt.Errorf("failed to validate underlays: %w", err)
@@ -99,8 +105,8 @@ func Reconcile(ctx context.Context, apiConfig conversion.APIConfigData, nodeInde
 		configFile: frrConfigPath, updater: updater, APIConfigData: config,
 		nodeIndex: nodeIndex, logLevel: logLevel, interfaceNameTranslator: datapathConfigurator,
 	}
-	if _, kernel := datapathConfigurator.(*KernelDatapathConfigurator); kernel && len(config.L3VPNs) > 0 {
-		if err := stageHostIsolationBeforeFRR(ctx, targetNamespace, frrData, frrConfigurator); err != nil {
+	if isKernel && len(config.L3VPNs) > 0 {
+		if err := stageHostIsolationBeforeFRR(ctx, targetNamespace, frrData, frrConfigurator, kernel.ReadFRRSource); err != nil {
 			return err
 		}
 	}
@@ -130,7 +136,7 @@ func Reconcile(ctx context.Context, apiConfig conversion.APIConfigData, nodeInde
 }
 
 func stageHostIsolationBeforeFRR(ctx context.Context, targetNamespace string, data frrConfigData,
-	configure frrConfiguratorType,
+	configure frrConfiguratorType, readSource func(context.Context) (net.IP, error),
 ) error {
 	config := data.APIConfigData
 	nodeIndex := data.nodeIndex
@@ -145,7 +151,11 @@ func stageHostIsolationBeforeFRR(ctx context.Context, targetNamespace string, da
 			return err
 		}
 	}
-	if err := stageIsolationBeforeFRR(targetNamespace, hostConfig, source, func(currentSource net.IP) error {
+	var configured func() (net.IP, error)
+	if readSource != nil {
+		configured = func() (net.IP, error) { return readSource(ctx) }
+	}
+	if err := stageIsolationBeforeFRR(targetNamespace, hostConfig, source, configured, func(currentSource net.IP) error {
 		return withdrawIsolationTableUsers(ctx, data, currentSource, configure)
 	}); err != nil {
 		return fmt.Errorf("prepare SRv6 isolation before FRR update: %w", err)
@@ -154,10 +164,10 @@ func stageHostIsolationBeforeFRR(ctx context.Context, targetNamespace string, da
 }
 
 func stageIsolationBeforeFRR(targetNamespace string, hostConfig conversion.HostConfigData, source net.IP,
-	withdraw func(net.IP) error,
+	configured func() (net.IP, error), withdraw func(net.IP) error,
 ) error {
 	for {
-		err := hostnetwork.StageSRv6Isolation(targetNamespace, hostConfig.L3VPNs, source,
+		err := hostnetwork.StageSRv6Isolation(targetNamespace, hostConfig.L3VPNs, source, configured,
 			isolationTenantNames(hostConfig)...)
 		if err == nil {
 			return nil

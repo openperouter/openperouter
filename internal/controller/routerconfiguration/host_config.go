@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"slices"
+	"sync"
 
 	"github.com/openperouter/openperouter/api/v1alpha1"
 	"github.com/openperouter/openperouter/internal/conversion"
@@ -38,10 +39,16 @@ type vnis struct {
 // It supports the full API surface.
 type KernelDatapathConfigurator struct {
 	conversion.KernelDatapathConfigValidator
+	RouterMACPrefix string
+	ReadFRRSource   func(context.Context) (net.IP, error)
+	reconcileMu     sync.Mutex
 }
 
 var newVNIConfigurator = hostnetwork.NewVNIConfigurator
+var removeIsolation = hostnetwork.ReconcileSRv6Isolation
 var removeAllVRFs = hostnetwork.RemoveAllVRFs
+var removeNonConfiguredVRFs = hostnetwork.RemoveNonConfiguredVRFs
+var cleanupOrphanGuards = hostnetwork.CleanupOrphanVRFDefaultGuards
 
 // InterfaceNameForFRR returns the name unchanged: in the kernel datapath FRR
 // peers over the underlay network devices themselves.
@@ -50,6 +57,10 @@ func (k *KernelDatapathConfigurator) InterfaceNameForFRR(name string) string {
 }
 
 func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config interfacesConfiguration) error { // nolint:gocognit
+	routerMAC, err := hostnetwork.RouterMACForNode(k.RouterMACPrefix, config.nodeIndex)
+	if err != nil {
+		return fmt.Errorf("failed to generate router MAC: %w", err)
+	}
 	ovsClient := &hostnetwork.OVSClient{}
 	defer ovsClient.Close()
 
@@ -57,19 +68,8 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 	if err != nil {
 		return fmt.Errorf("failed to check if target namespace %s has underlay: %w", config.targetNamespace, err)
 	}
-	if len(currentUnderlayIfaces) > 0 && len(config.Underlays) == 0 {
-		return restoreUnderlay(ctx, ovsClient, config.targetNamespace, currentUnderlayIfaces)
-	}
-
 	if len(config.Underlays) == 0 {
-		if err := hostnetwork.ReconcileSRv6Isolation(config.targetNamespace, nil); err != nil {
-			return err
-		}
-		if err := hostnetwork.CleanupOrphanVRFDefaultGuards(config.targetNamespace); err != nil {
-			return err
-		}
-		// CNI DEL can empty the inventory before tunnel loopback deletion succeeds.
-		return hostnetwork.RestoreUnderlay(ctx, config.targetNamespace, nil)
+		return restoreUnderlay(ctx, ovsClient, config.targetNamespace, currentUnderlayIfaces)
 	}
 
 	slog.InfoContext(ctx, "configure interface start", "namespace", config.targetNamespace)
@@ -115,11 +115,19 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 	if err != nil {
 		return err
 	}
+	if k.ReadFRRSource != nil && remainingSource != nil && len(hostConfig.L3VPNs) > 0 {
+		if err := hostnetwork.CheckAppliedSRv6Source(ctx, config.targetNamespace, remainingSource); err != nil {
+			return err
+		}
+	}
 	failedDomains, err := prepareIsolationWithObsoleteCleanup(config.targetNamespace, hostConfig, remainingSource)
 	if err != nil {
 		return err
 	}
 
+	for i := range hostConfig.L3VNIs {
+		hostConfig.L3VNIs[i].RouterMAC = routerMAC
+	}
 	vnisToKeep, resourceErrors := setupVNIs(ctx, ovsClient, config.targetNamespace, hostConfig, failedDomains)
 	if err := hostnetwork.FinishSRv6Isolation(config.targetNamespace, hostConfig.L3VPNs, remainingSource,
 		isolationTenantNames(hostConfig)...); err != nil {
@@ -159,9 +167,13 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 	}
 
 	slog.InfoContext(ctx, "removing deleted vrfs")
-	if err := hostnetwork.RemoveNonConfiguredVRFs(config.targetNamespace,
+	if err := removeNonConfiguredVRFs(config.targetNamespace,
 		configuredVRFs); err != nil {
-		return errors.Join(append(resourceErrors, fmt.Errorf("failed to remove deleted vrfs: %w", err))...)
+		resourceErrors = append(resourceErrors, fmt.Errorf("failed to remove deleted vrfs: %w", err))
+		var removal *hostnetwork.VRFRemovalError
+		if !errors.As(err, &removal) || !removal.OnlyOrphanGuards {
+			return errors.Join(resourceErrors...)
+		}
 	}
 
 	if len(config.L3Passthrough) == 0 {
@@ -432,32 +444,30 @@ func restoreUnderlay(
 	currentUnderlayIfaces []hostnetwork.UnderlayInterface,
 ) error {
 	slog.InfoContext(ctx, "underlay removed, cleaning up VNIs and underlay interfaces")
-	if err := hostnetwork.ReconcileSRv6Isolation(targetNamespace, nil); err != nil {
-		return fmt.Errorf("remove SRv6 isolation: %w", err)
-	}
-
+	var failures []error
 	if err := hostnetwork.RemoveAllVNIs(ovsClient, targetNamespace); err != nil {
-		slog.Warn("failed to remove vnis after underlay removal", "err", err)
+		failures = append(failures, fmt.Errorf("remove VNIs after underlay removal: %w", err))
 	}
-
 	if err := hostnetwork.RemoveAllL3VPNs(); err != nil {
-		slog.Warn("failed to remove l3vpns after underlay removal", "err", err)
+		failures = append(failures, fmt.Errorf("remove L3VPNs after underlay removal: %w", err))
 	}
-
-	cleanupErr := removeAllVRFs(targetNamespace)
-	if cleanupErr != nil {
-		var removal *hostnetwork.VRFRemovalError
-		if !errors.As(cleanupErr, &removal) || !removal.OnlyOrphanGuards {
-			return fmt.Errorf("remove VRFs before restoring underlay: %w", cleanupErr)
+	if err := removeAllVRFs(targetNamespace); err != nil {
+		failures = append(failures, fmt.Errorf("remove managed VRFs: %w", err))
+	}
+	// Retain the exceptions if attachment or VRF cleanup is incomplete.
+	if len(failures) == 0 {
+		if err := removeIsolation(targetNamespace, nil); err != nil {
+			failures = append(failures, fmt.Errorf("remove SRv6 isolation: %w", err))
 		}
 	}
-
 	bridgerefresh.StopAllVNIs()
-	if err := hostnetwork.RestoreUnderlay(ctx, targetNamespace,
-		currentUnderlayIfaces); err != nil {
-		return errors.Join(cleanupErr, fmt.Errorf("restore underlay interfaces: %w", err))
+	if err := cleanupOrphanGuards(targetNamespace); err != nil {
+		failures = append(failures, err)
 	}
-	return cleanupErr
+	if err := hostnetwork.RestoreUnderlay(ctx, targetNamespace, currentUnderlayIfaces); err != nil {
+		failures = append(failures, fmt.Errorf("restore underlay interfaces: %w", err))
+	}
+	return errors.Join(failures...)
 }
 
 func ensureSysctlsForConfig(ctx context.Context, config interfacesConfiguration) error {

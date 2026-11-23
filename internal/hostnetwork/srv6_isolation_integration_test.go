@@ -20,6 +20,38 @@ import (
 )
 
 var _ = Describe("SRv6 exception lifecycle", func() {
+	It("removes only managed VRFs during underlay teardown", func() {
+		ns := newGuardNamespace()
+		path := fmt.Sprintf("/proc/self/fd/%d", ns)
+		Expect(netnamespace.In(ns, func() error {
+			Expect(setupVRF("managed", evpnVRF)).To(Succeed())
+			for i, name := range []string{"unmarked", "foreign"} {
+				vrf := &netlink.Vrf{LinkAttrs: netlink.LinkAttrs{Name: name}, Table: uint32(900 + i)}
+				Expect(netlink.LinkAdd(vrf)).To(Succeed())
+				if name == "foreign" {
+					Expect(netlink.LinkSetAlias(vrf, "foreign-owner")).To(Succeed())
+				}
+				Expect(ensureVRFDefaultGuards(vrf)).To(Succeed())
+			}
+			return nil
+		})).To(Succeed())
+		for range 2 {
+			Expect(RemoveAllVRFs(path)).To(Succeed())
+			Expect(netnamespace.In(ns, func() error {
+				_, err := lookupVRF("managed")
+				Expect(errors.As(err, &netlink.LinkNotFoundError{})).To(BeTrue())
+				for _, name := range []string{"unmarked", "foreign"} {
+					vrf, err := lookupVRF(name)
+					Expect(err).To(Succeed())
+					for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
+						Expect(listVRFDefaultGuards(vrfDefaultGuard(vrf.Table, family))).To(HaveLen(1))
+					}
+				}
+				return nil
+			})).To(Succeed())
+		}
+	})
+
 	It("filters concrete guard tables in the kernel when supported", func() {
 		ns := newGuardNamespace()
 		Expect(netnamespace.In(ns, func() error {
@@ -50,6 +82,42 @@ var _ = Describe("SRv6 exception lifecycle", func() {
 		})).To(Succeed())
 	})
 
+	DescribeTable("classifies failures relative to VRF deletion", func(failDelete bool) {
+		ns := newGuardNamespace()
+		path := fmt.Sprintf("/proc/self/fd/%d", ns)
+		Expect(netnamespace.In(ns, func() error {
+			return setupVRF("red", evpnVRF)
+		})).To(Succeed())
+		originalDelete, originalList := deleteVRFLink, listRemainingVRFs
+		DeferCleanup(func() { deleteVRFLink, listRemainingVRFs = originalDelete, originalList })
+		if failDelete {
+			deleteVRFLink = func(netlink.Link) error { return unix.EPERM }
+		} else {
+			listRemainingVRFs = func() ([]netlink.Link, error) { return nil, unix.EINTR }
+		}
+		err := RemoveAllVRFs(path)
+		var removal *VRFRemovalError
+		Expect(errors.As(err, &removal)).To(BeTrue())
+		Expect(removal.OnlyOrphanGuards).To(Equal(!failDelete))
+		Expect(netnamespace.In(ns, func() error {
+			_, err := lookupVRF("red")
+			if failDelete {
+				Expect(err).To(Succeed())
+			} else {
+				Expect(err).To(HaveOccurred())
+			}
+			return nil
+		})).To(Succeed())
+		deleteVRFLink, listRemainingVRFs = originalDelete, originalList
+		Expect(RemoveAllVRFs(path)).To(Succeed())
+		Expect(netnamespace.In(ns, func() error {
+			for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
+				Expect(listVRFDefaultGuards(vrfDefaultGuard(0, family))).To(BeEmpty())
+			}
+			return nil
+		})).To(Succeed())
+	}, Entry("live VRF", true), Entry("only route cleanup remains", false))
+
 	It("keeps shared-table guards until all obsolete owners have been deleted", func() {
 		ns := newGuardNamespace()
 		Expect(netnamespace.In(ns, func() error {
@@ -71,13 +139,13 @@ var _ = Describe("SRv6 exception lifecycle", func() {
 				}
 				return original(link)
 			}
-			Expect(errors.Is(errors.Join(removeNamespaceSideVRFs(nil)...), unix.EPERM)).To(BeTrue())
+			Expect(errors.Is(errors.Join(removeNamespaceSideVRFs(nil, false)...), unix.EPERM)).To(BeTrue())
 			Expect(lookupVRF(survivor)).NotTo(BeNil())
 			for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
 				Expect(listVRFDefaultGuards(vrfDefaultGuard(901, family))).To(HaveLen(1))
 			}
 			deleteVRFLink = original
-			Expect(removeNamespaceSideVRFs(nil)).To(BeEmpty())
+			Expect(removeNamespaceSideVRFs(nil, false)).To(BeEmpty())
 			for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
 				Expect(listVRFDefaultGuards(vrfDefaultGuard(901, family))).To(BeEmpty())
 			}
@@ -91,7 +159,7 @@ var _ = Describe("SRv6 exception lifecycle", func() {
 		config := &SRv6Isolation{Source: "2001:db8::1", UnderlayTable: 254, RemoteLocatorPrefixes: []string{"fc00:20::/48"}}
 		Expect(ReconcileSRv6Isolation(path, []L3VPNParams{{VRF: "red", RoutingIsolation: config}})).To(Succeed())
 		legacy := []L3VPNParams{{VRF: "red"}}
-		Expect(StageSRv6Isolation(path, legacy, net.ParseIP(config.Source))).To(Succeed())
+		Expect(StageSRv6Isolation(path, legacy, net.ParseIP(config.Source), nil)).To(Succeed())
 		foreign := netlink.NewRule()
 		foreign.Family, foreign.Priority, foreign.Table, foreign.Protocol = netlink.FAMILY_V6, 1, 254, 99
 		var before []isolationPolicyRule
@@ -182,18 +250,18 @@ var _ = Describe("SRv6 exception lifecycle", func() {
 		changed.Source = "2001:db8::2"
 		bothChanged := []L3VPNParams{{VRF: "red", RoutingIsolation: &changed},
 			{VRF: "blue", RoutingIsolation: &changed}}
-		Expect(StageSRv6Isolation(path, bothChanged, net.ParseIP(changed.Source))).To(Succeed())
+		Expect(StageSRv6Isolation(path, bothChanged, net.ParseIP(changed.Source), nil)).To(Succeed())
 		Expect(netnamespace.In(ns, func() error {
 			return setSRv6TunnelSource(net.ParseIP(changed.Source))
 		})).To(Succeed())
 		// A new controller event may restore the earlier configuration before
 		// the staged replacement has been retired.
-		Expect(StageSRv6Isolation(path, initial, net.ParseIP(original.Source))).To(Succeed())
+		Expect(StageSRv6Isolation(path, initial, net.ParseIP(original.Source), nil)).To(Succeed())
 		Expect(ReconcileSRv6Isolation(path, initial)).To(Succeed())
 		Expect(netnamespace.In(ns, func() error {
 			return verifySRv6Isolation("red", *original)
 		})).To(Succeed())
-		Expect(StageSRv6Isolation(path, bothChanged, net.ParseIP(changed.Source))).To(Succeed())
+		Expect(StageSRv6Isolation(path, bothChanged, net.ParseIP(changed.Source), nil)).To(Succeed())
 		Expect(netnamespace.In(ns, func() error {
 			return setSRv6TunnelSource(net.ParseIP(changed.Source))
 		})).To(Succeed())
@@ -215,7 +283,7 @@ var _ = Describe("SRv6 exception lifecycle", func() {
 		Expect(PrepareSRv6Isolation(path, transition, net.ParseIP(changed.Source))).To(
 			MatchError(ContainSubstring("lacks a complete SRv6 exception")))
 		for range 2 {
-			Expect(StageSRv6Isolation(path, transition, net.ParseIP(changed.Source))).To(Succeed())
+			Expect(StageSRv6Isolation(path, transition, net.ParseIP(changed.Source), nil)).To(Succeed())
 		}
 		Expect(PrepareSRv6Isolation(path, transition, net.ParseIP(changed.Source))).To(Succeed())
 		Expect(netnamespace.In(ns, func() error {
@@ -238,7 +306,7 @@ var _ = Describe("SRv6 exception lifecycle", func() {
 			return verifySRv6Isolation("blue", changed)
 		})).To(Succeed())
 		allLegacy := []L3VPNParams{{VRF: "red"}, {VRF: "blue"}}
-		Expect(StageSRv6Isolation(path, allLegacy, net.ParseIP(changed.Source))).To(Succeed())
+		Expect(StageSRv6Isolation(path, allLegacy, net.ParseIP(changed.Source), nil)).To(Succeed())
 		Expect(PrepareSRv6Isolation(path, allLegacy, net.ParseIP(changed.Source))).To(Succeed())
 		Expect((&VNIConfigurator{ns: ns}).SetupL3VPN(context.Background(), allLegacy[1])).To(Succeed())
 		for range 2 {
@@ -269,7 +337,7 @@ var _ = Describe("SRv6 exception lifecycle", func() {
 		changed := *original
 		changed.Source = "2001:db8::2"
 		desired := []L3VPNParams{{VRF: "red"}, {VRF: "blue", RoutingIsolation: &changed}}
-		Expect(StageSRv6Isolation(path, desired, nil)).To(Succeed())
+		Expect(StageSRv6Isolation(path, desired, nil, nil)).To(Succeed())
 		Expect(netnamespace.In(ns, func() error {
 			Expect(getSRv6TunnelSource()).To(Equal(net.ParseIP(original.Source).To16()))
 			return nil
@@ -320,7 +388,7 @@ var _ = Describe("SRv6 exception lifecycle", func() {
 			defer func() { deleteVRFLink, guardRouteDel = originalDelete, originalRouteDelete }()
 			failure := errors.New("injected link deletion failure")
 			deleteVRFLink = func(netlink.Link) error { return failure }
-			Expect(errors.Join(removeNamespaceSideVRFs(map[string]bool{})...)).To(MatchError(ContainSubstring(failure.Error())))
+			Expect(errors.Join(removeNamespaceSideVRFs(map[string]bool{}, false)...)).To(MatchError(ContainSubstring(failure.Error())))
 			for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
 				Expect(listVRFDefaultGuards(vrfDefaultGuard(vrf.Table, family))).To(HaveLen(1))
 			}
@@ -331,11 +399,11 @@ var _ = Describe("SRv6 exception lifecycle", func() {
 				}
 				return originalRouteDelete(route)
 			}
-			Expect(removeNamespaceSideVRFs(map[string]bool{})).NotTo(BeEmpty())
+			Expect(removeNamespaceSideVRFs(map[string]bool{}, false)).NotTo(BeEmpty())
 			_, err = lookupVRF("red")
 			Expect(err).To(HaveOccurred(), "guard deletion failure must occur after deleting the obsolete VRF")
 			guardRouteDel = originalRouteDelete
-			Expect(removeNamespaceSideVRFs(map[string]bool{})).To(BeEmpty())
+			Expect(removeNamespaceSideVRFs(map[string]bool{}, false)).To(BeEmpty())
 			for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
 				Expect(listVRFDefaultGuards(vrfDefaultGuard(vrf.Table, family))).To(BeEmpty())
 			}
@@ -534,6 +602,38 @@ var _ = Describe("SRv6 exception lifecycle", func() {
 		})).To(Succeed())
 	})
 
+	DescribeTable("migrates ownership only for configured legacy VRFs", func(alias string, configure bool, wantRemoval bool) {
+		ns := newGuardNamespace()
+		path := fmt.Sprintf("/proc/self/fd/%d", ns)
+		Expect(netnamespace.In(ns, func() error {
+			vrf := &netlink.Vrf{LinkAttrs: netlink.LinkAttrs{Name: "old"}, Table: 701}
+			Expect(netlink.LinkAdd(vrf)).To(Succeed())
+			if alias != "" {
+				Expect(netlink.LinkSetAlias(vrf, alias)).To(Succeed())
+			}
+			if configure {
+				Expect(setupVRF("old", evpnVRF)).To(Succeed())
+			}
+			return nil
+		})).To(Succeed())
+		conflict := &VRFTableOwnershipError{VRF: "old", Table: 701}
+		Expect(CleanupObsoleteIsolationVRF(path, map[string]bool{"old": true}, conflict)).To(HaveOccurred())
+		err := CleanupObsoleteIsolationVRF(path, map[string]bool{"red": true}, conflict)
+		if wantRemoval {
+			Expect(err).To(Succeed())
+		} else {
+			Expect(err).To(MatchError(conflict))
+			Expect(netnamespace.In(ns, func() error {
+				vrf, err := lookupVRF("old")
+				Expect(err).To(Succeed())
+				Expect(vrf.Alias).To(Equal(alias))
+				return nil
+			})).To(Succeed())
+		}
+	}, Entry("previously configured legacy owner", "", true, true),
+		Entry("unknown unmarked object", "", false, false),
+		Entry("explicit foreign ownership", "foreign", true, false))
+
 	It("cleans only an obsolete managed table owner before retrying isolation", func() {
 		for _, managed := range []bool{false, true} {
 			ns := newGuardNamespace()
@@ -655,15 +755,15 @@ var _ = Describe("SRv6 exception lifecycle", func() {
 				return err
 			}
 			Expect(ensureVRFDefaultGuards(red)).To(Succeed())
-			Expect(removeNamespaceSideVRFs(map[string]bool{"red": true})).To(BeEmpty())
+			Expect(removeNamespaceSideVRFs(map[string]bool{"red": true}, false)).To(BeEmpty())
 			Expect(listVRFDefaultGuards(vrfDefaultGuard(901, netlink.FAMILY_V4))).To(HaveLen(1))
 			originalList := guardRouteList
 			guardRouteList = func(int, *netlink.Route, uint64) ([]netlink.Route, error) { return nil, unix.EPERM }
-			failed := removeNamespaceSideVRFs(map[string]bool{})
+			failed := removeNamespaceSideVRFs(map[string]bool{}, false)
 			guardRouteList = originalList
 			Expect(failed).To(HaveLen(1))
 			Expect(lookupVRF("red")).NotTo(BeNil())
-			Expect(removeNamespaceSideVRFs(map[string]bool{})).To(BeEmpty())
+			Expect(removeNamespaceSideVRFs(map[string]bool{}, false)).To(BeEmpty())
 			_, err = lookupVRF("red")
 			Expect(err).To(HaveOccurred())
 			return nil

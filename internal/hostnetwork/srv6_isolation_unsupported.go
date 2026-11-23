@@ -5,11 +5,12 @@
 package hostnetwork
 
 import (
+	"context"
 	"fmt"
 	"net"
 )
 
-func StageSRv6Isolation(targetNS string, vpns []L3VPNParams, source net.IP, tenantVRFs ...string) error {
+func StageSRv6Isolation(targetNS string, vpns []L3VPNParams, source net.IP, _ func() (net.IP, error), tenantVRFs ...string) error {
 	return CheckSRv6IsolationPlan(targetNS, vpns, source, tenantVRFs...)
 }
 
@@ -42,3 +43,5 @@ func FinishSRv6Isolation(targetNS string, vpns []L3VPNParams, _ net.IP, tenantVR
 func verifySRv6Isolation(_ string, _ SRv6Isolation) error {
 	return fmt.Errorf("SRv6 routing isolation requires Linux")
 }
+
+func CheckAppliedSRv6Source(context.Context, string, net.IP) error { return nil }

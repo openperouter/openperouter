@@ -90,9 +90,11 @@ client inputs: local ports, VXLAN inner traffic and SRv6-decapsulated traffic.
 IPv4 rp_filter alone does not establish IPv6 source authenticity. Processes
 inside the router namespace are also within the operational trust boundary.
 
-For ordinary tenant sources that do not match an exception, unknown destinations
-remain blocked by the tenant unreachable default. Higher-priority administrator
-rules can deliberately alter this behavior and are outside this guarantee.
+For ordinary tenant sources that do not match an exception, the tenant unreachable
+default blocks destinations with no working tenant route, including no working
+tenant default. A working tenant default can forward otherwise unknown
+destinations. Higher-priority administrator rules can deliberately alter this
+behavior and are outside this guarantee.
 
 ## Supported SRv6 modes
 
@@ -181,8 +183,10 @@ The controller stages complete pairs for that source before reloading FRR.
 Completion is checked per VRF, so an error in another attachment does not
 retain a successful transition's old rules. If a previous attempt left pairs
 for multiple sources, the next attempt selects complete pairs for the source
-FRR will use. Before allocating priorities, it removes superseded staging for sources
-that are neither active in the kernel nor requested by this attempt. Active-source
+FRR will use. Before retiring superseded staging, the controller compares Zebra’s
+configured source with the kernel source. If an earlier reload has queued a source
+change, reconciliation leaves the pairs in place and retries after the kernel
+reflects that change. Active-source
 pairs survive even when a reload changed the source before reporting an error;
 they are retired after a successful switch. Every retained locator
 must have a complete tenant and shared loopback pair available as a template.
@@ -210,7 +214,10 @@ usual l3mdev priority of 1000, there are 499 adjacent priority pairs; the desire
 configuration may use at most 249 pairs to leave room for rotation. Shared `lo`
 selectors are deduplicated. For example, two VPNs with identical sets of 64 remote
 locators fit, but two disjoint sets of 64 do not. Such a plan is rejected before
-FRR changes its source or new rules are installed.
+FRR changes its source or new rules are installed. When adding isolated VPNs
+while moving others to legacy, the staged pairs for both groups must fit at
+the same time. If this exceeds the available priorities, complete the legacy
+transition first, then add the new isolated VPNs.
 
 When a dedicated-table VPN becomes legacy while another VPN uses main-table
 isolation, the retiring VPN's guards are removed before staging the conflicting
@@ -311,3 +318,16 @@ establish only the exercised Linux/FRR topologies; full Kubernetes/hostmode e2e,
 other kernels and independent zebra-only restart behavior require separate
 checks. No availability claim is based on recovery after an artificial VRF
 interface down/up cycle.
+
+### Upgrading VRFs created without ownership aliases
+
+A successful reconciliation marks an explicitly configured VRF that has no
+ownership alias as managed. Reconcile the existing VPN configuration after an
+upgrade before withdrawing a legacy VRF and reusing its table for SRv6 underlay.
+An explicit foreign alias is never overwritten.
+
+A VRF already absent from configuration at upgrade time cannot be distinguished
+from an unrelated unmarked VRF using its name and table alone. Automatic underlay
+table reuse therefore rejects that conflict. Confirm ownership and remove the
+obsolete object administratively, or select a free underlay table. Removing the
+ownership check would risk deleting unrelated forwarding state.

@@ -4,9 +4,12 @@ package frrconfig
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -65,5 +68,62 @@ func TestUpdaterForSocket(t *testing.T) {
 	expectedContent := "test config"
 	if string(content) != expectedContent {
 		t.Errorf("expected content %q, got %q", expectedContent, string(content))
+	}
+}
+
+func TestConfiguredSRv6Source(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+		status           int
+	}{
+		{"configured", `{"parameters":{"encapsulation":{"sourceAddress":{"configured":"2001:db8::1"}}}}`, "2001:db8::1", http.StatusOK},
+		{"cleared", `{"parameters":{"encapsulation":{"sourceAddress":{"configured":"::"}}}}`, "::", http.StatusOK},
+		{"missing", "{}", "", http.StatusOK},
+		{"malformed", "{", "", http.StatusOK},
+		{"unavailable", "", "", http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("", "opr-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Error(err)
+				}
+			})
+			path := filepath.Join(dir, "r.sock")
+			listener, err := net.Listen("unix", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/srv6-source" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})}
+			go func() {
+				if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					t.Error(err)
+				}
+			}()
+			t.Cleanup(func() {
+				if err := server.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			ip, err := ConfiguredSRv6Source(t.Context(), path)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				return
+			}
+			if err != nil || ip.String() != tc.want {
+				t.Fatalf("got %s, %v", ip, err)
+			}
+		})
 	}
 }

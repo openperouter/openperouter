@@ -3,30 +3,42 @@
 package hostnetwork
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/openperouter/openperouter/internal/netnamespace"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netlink/nl"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 var isolationReconcileMu sync.Mutex
 
 // StageSRv6Isolation prepares both sources' exception pairs before FRR can
 // change the namespace source. Rules for the active source survive failed reloads.
-func StageSRv6Isolation(targetNS string, vpns []L3VPNParams, source net.IP, tenantVRFs ...string) error {
-	if err := CheckSRv6IsolationPlan(targetNS, vpns, source, tenantVRFs...); err != nil {
-		return err
-	}
+func StageSRv6Isolation(targetNS string, vpns []L3VPNParams, source net.IP, configured func() (net.IP, error), tenantVRFs ...string) error {
+	return stageSRv6Isolation(targetNS, vpns, source, configured, true, tenantVRFs)
+}
+
+// CheckSRv6IsolationPlan validates the transition without mutating the namespace.
+func CheckSRv6IsolationPlan(targetNS string, vpns []L3VPNParams, source net.IP, tenantVRFs ...string) error {
+	return stageSRv6Isolation(targetNS, vpns, source, nil, false, tenantVRFs)
+}
+
+func stageSRv6Isolation(targetNS string, vpns []L3VPNParams, source net.IP,
+	configured func() (net.IP, error), apply bool, tenantVRFs []string,
+) error {
 	domains := map[string]SRv6Isolation{}
 	for _, vpn := range vpns {
+		tenantVRFs = append(tenantVRFs, vpn.VRF)
 		if vpn.RoutingIsolation != nil {
 			domains[vpn.VRF] = *vpn.RoutingIsolation
 		}
@@ -43,62 +55,16 @@ func StageSRv6Isolation(targetNS string, vpns []L3VPNParams, source net.IP, tena
 		}
 	}()
 	return netnamespace.In(ns, func() error {
-		if err := cleanupOrphanVRFDefaultGuards(); err != nil {
+		if err := validateIsolationVPNModes(vpns); err != nil {
 			return err
-		}
-		isolatedSource, table, err := isolationDomainSourceAndTable(domains)
-		if err != nil {
-			return err
-		}
-		if isolatedSource != nil {
-			if source != nil && !source.Equal(isolatedSource) {
-				return fmt.Errorf("SRv6 isolation source differs from FRR encapsulation source")
-			}
-			source = isolatedSource
-			if err := requireIsolationTableUnowned(table); err != nil {
-				return err
-			}
 		}
 		current, err := listIsolationPolicyRules()
 		if err != nil {
 			return err
 		}
-		plan, err := planStagedIsolationRules(vpns, domains, source, current)
+		activeSource, err := stagedKernelSource(current, configured)
 		if err != nil {
 			return err
-		}
-		if err := retireLegacyIsolationGuards(plan.retireGuards); err != nil {
-			return err
-		}
-		if err := retireSupersededIsolationRules(current, plan.current, netlink.RuleDel); err != nil {
-			return err
-		}
-		return stageIsolationRules(plan.current, plan.desired, netlink.RuleAdd)
-	})
-}
-
-// CheckSRv6IsolationPlan detects policy conflicts before FRR changes the
-// namespace's encapsulation source. It does not create VRFs or mutate rules.
-func CheckSRv6IsolationPlan(targetNS string, vpns []L3VPNParams, source net.IP, tenantVRFs ...string) error {
-	ns, err := netns.GetFromPath(targetNS)
-	if err != nil {
-		return fmt.Errorf("open SRv6 isolation namespace %s: %w", targetNS, err)
-	}
-	defer func() {
-		if err := ns.Close(); err != nil {
-			slog.Error("close SRv6 namespace", "err", err)
-		}
-	}()
-	return netnamespace.In(ns, func() error {
-		if err := validateIsolationVPNModes(vpns); err != nil {
-			return err
-		}
-		domains := map[string]SRv6Isolation{}
-		for _, vpn := range vpns {
-			tenantVRFs = append(tenantVRFs, vpn.VRF)
-			if vpn.RoutingIsolation != nil {
-				domains[vpn.VRF] = *vpn.RoutingIsolation
-			}
 		}
 		isolatedSource, table, err := isolationDomainSourceAndTable(domains)
 		if err != nil {
@@ -113,26 +79,112 @@ func CheckSRv6IsolationPlan(targetNS string, vpns []L3VPNParams, source net.IP, 
 				return err
 			}
 		}
-		current, err := listIsolationPolicyRules()
+		plan, err := planStagedIsolationRules(vpns, domains, source, activeSource, current, configured != nil)
 		if err != nil {
 			return err
 		}
-		_, err = planStagedIsolationRules(vpns, domains, source, current)
+		if !apply {
+			return nil
+		}
+		if isolatedSource != nil {
+			if err := requireIsolationTableUnowned(table); err != nil {
+				return err
+			}
+		}
+		return applyIsolationStagePlan(plan, current)
+	})
+}
+
+func applyIsolationStagePlan(plan isolationStagePlan, current []isolationPolicyRule) error {
+	if err := cleanupOrphanVRFDefaultGuards(); err != nil {
+		return err
+	}
+	if err := retireLegacyIsolationGuards(plan.retireGuards); err != nil {
+		return err
+	}
+	if err := retireSupersededIsolationRules(current, plan.current, netlink.RuleDel); err != nil {
+		return err
+	}
+	if err := stageIsolationRules(plan.current, plan.desired, netlink.RuleAdd); err != nil {
+		return err
+	}
+	if err := deleteIsolationRules(plan.shadowingRules, unix.FR_ACT_TO_TBL, netlink.RuleDel); err != nil {
+		return err
+	}
+	return deleteIsolationRules(plan.shadowingRules, unix.FR_ACT_UNREACHABLE, netlink.RuleDel)
+}
+
+// A failed reload may have queued a source that is not yet visible to netlink.
+// Serialize rotations at that boundary, before any guard, rule or FRR mutation.
+func stagedKernelSource(current []isolationPolicyRule, configured func() (net.IP, error)) (net.IP, error) {
+	owned := ownedIsolationRules(current)
+	if len(owned) == 0 {
+		return nil, nil
+	}
+	active, err := getSRv6TunnelSource()
+	if err != nil {
+		return nil, err
+	}
+	if configured == nil || !slices.ContainsFunc(owned, func(rule netlink.Rule) bool { return !rule.Src.IP.Equal(active) }) {
+		return active, nil
+	}
+	accepted, err := configured()
+	if err != nil {
+		return nil, fmt.Errorf("read previous Zebra SRv6 source: %w", err)
+	}
+	if !accepted.Equal(active) {
+		return nil, fmt.Errorf("pending Zebra SRv6 source %s, kernel still reports %s", accepted, active)
+	}
+	return active, nil
+}
+
+// CheckAppliedSRv6Source waits for Zebra's write before host setup can overwrite
+// the kernel source or retire the pairs for the previous source.
+func CheckAppliedSRv6Source(ctx context.Context, targetNS string, desired net.IP) error {
+	ns, err := netns.GetFromPath(targetNS)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := ns.Close(); err != nil {
+			slog.Error("close SRv6 namespace", "err", err)
+		}
+	}()
+	return netnamespace.In(ns, func() error {
+		rules, err := listIsolationPolicyRules()
+		if errors.Is(err, unix.EAFNOSUPPORT) {
+			return nil
+		}
 		if err != nil {
 			return err
+		}
+		if !slices.ContainsFunc(rules, func(e isolationPolicyRule) bool {
+			return ownedIsolationPolicyRule(e) && !e.rule.Src.IP.Equal(desired)
+		}) {
+			return nil
+		}
+		var active net.IP
+		err = wait.PollUntilContextTimeout(ctx, 10*time.Millisecond, time.Second, true, func(context.Context) (bool, error) {
+			var err error
+			active, err = getSRv6TunnelSource()
+			return desired.Equal(active), err
+		})
+		if err != nil {
+			return fmt.Errorf("wait for Zebra SRv6 source %s (kernel %s): %w", desired, active, err)
 		}
 		return nil
 	})
 }
 
 type isolationStagePlan struct {
-	desired      []netlink.Rule
-	current      []isolationPolicyRule
-	retireGuards []string
+	desired        []netlink.Rule
+	current        []isolationPolicyRule
+	retireGuards   []string
+	shadowingRules []netlink.Rule
 }
 
-func planStagedIsolationRules(vpns []L3VPNParams, domains map[string]SRv6Isolation, source net.IP,
-	current []isolationPolicyRule,
+func planStagedIsolationRules(vpns []L3VPNParams, domains map[string]SRv6Isolation, source, activeSource net.IP,
+	current []isolationPolicyRule, confirmed bool,
 ) (isolationStagePlan, error) {
 	plan := isolationStagePlan{current: current}
 	guarded, err := guardedLegacyVPNs(vpns, current)
@@ -148,16 +200,10 @@ func planStagedIsolationRules(vpns []L3VPNParams, domains map[string]SRv6Isolati
 	if isolationL3MDevPriority(current) == 0 {
 		current = append(slices.Clone(current), isolationPolicyRule{rule: netlink.Rule{Priority: 1000}, l3mdev: true})
 	}
-	var activeSource net.IP
-	if len(ownedIsolationRules(current)) > 0 {
-		activeSource, err = getSRv6TunnelSource()
-		if err != nil {
-			return plan, err
-		}
+	plan.current = current
+	if confirmed {
+		plan.current = currentIsolationSources(current, activeSource, source)
 	}
-	// An unsuccessful reload can have applied its source. Only the kernel tells
-	// us which staged source still protects forwarding on the next attempt.
-	plan.current = currentIsolationSources(current, activeSource, source)
 	isolated := desiredIsolationRules(domains)
 	var legacy []netlink.Rule
 	for _, vpn := range guarded {
@@ -172,11 +218,17 @@ func planStagedIsolationRules(vpns []L3VPNParams, domains map[string]SRv6Isolati
 		legacy = uniqueIsolationPairs(legacy, rules)
 	}
 	desired := uniqueIsolationPairs(isolated, legacy)
+	// Reserve a future rotation for steady-state isolated VPNs. Legacy pairs
+	// only need to fit this transition, checked by the combined allocation below.
 	if err := validateIsolationRotationCapacity(isolated, plan.current); err != nil {
 		return plan, err
 	}
 	plan.desired, err = planIsolationPriorities(desired, plan.current)
-	return plan, err
+	if err != nil {
+		return plan, err
+	}
+	plan.shadowingRules = shadowingLegacyRules(vpns, plan.current, plan.desired)
+	return plan, nil
 }
 
 // ReconcileSRv6Isolation configures namespace-scoped SRv6 underlay exceptions.
@@ -257,7 +309,7 @@ func reconcileSRv6Isolation(vpns []L3VPNParams, tenantVRFs []string, retainLegac
 		return err
 	}
 	if retainLegacy {
-		desired, source, err = retainLegacyRules(vpns, current, desired, source)
+		desired, err = retainLegacyRules(vpns, current, desired, source, remainingSource)
 		if err != nil {
 			return err
 		}
@@ -293,44 +345,55 @@ func reconcileSRv6Isolation(vpns []L3VPNParams, tenantVRFs []string, retainLegac
 }
 
 func retainLegacyRules(vpns []L3VPNParams, current []isolationPolicyRule, desired []netlink.Rule,
-	source net.IP,
-) ([]netlink.Rule, net.IP, error) {
+	source, remainingSource net.IP,
+) ([]netlink.Rule, error) {
 	guarded, err := guardedLegacyVPNs(vpns, current)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if len(guarded) == 0 {
-		return desired, source, nil
+		return desired, nil
 	}
 	activeSource, err := getSRv6TunnelSource()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if source == nil {
-		source = activeSource
+	intended := source
+	if intended == nil {
+		intended = remainingSource
 	}
-	needed, err := legacyIsolationRulesForSource(guarded, current, source, activeSource)
+	if intended == nil {
+		intended = activeSource
+	}
+	needed, err := legacyIsolationRulesForSource(guarded, current, intended, activeSource)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
+	}
+	if !activeSource.Equal(net.IPv6zero) && !activeSource.Equal(intended) {
+		active, err := legacyIsolationRulesForSource(guarded, current, activeSource, activeSource)
+		if err != nil {
+			return nil, err
+		}
+		needed = uniqueIsolationPairs(needed, active)
 	}
 	retained := make([]netlink.Rule, 0, len(needed))
 	for i := 0; i < len(needed); i += 2 {
 		priority := existingIsolationPair(needed[i], needed[i+1], current)
 		if priority == 0 {
-			return nil, nil, fmt.Errorf("guarded legacy VPN lacks a complete SRv6 exception for source %s", source)
+			return nil, fmt.Errorf("guarded legacy VPN lacks a complete SRv6 exception for source %s", needed[i].Src.IP)
 		}
 		needed[i].Priority, needed[i+1].Priority = priority, priority+1
 		retained = append(retained, needed[i], needed[i+1])
 	}
 	if err := checkRetainedIsolationPriorities(desired, retained); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	for _, rule := range retained {
 		if !containsIsolationRule(desired, rule) {
 			desired = append(desired, rule)
 		}
 	}
-	return desired, source, nil
+	return desired, nil
 }
 
 func guardedLegacyVPNs(vpns []L3VPNParams, current []isolationPolicyRule) ([]L3VPNParams, error) {
@@ -458,20 +521,9 @@ func validateIsolationVPNModes(vpns []L3VPNParams) error {
 }
 
 func prepareIsolationVRFs(domains map[string]SRv6Isolation, tenants []string) (net.IP, error) {
-	var source net.IP
-	var table uint32
-	for name, config := range domains {
-		if err := config.Validate(); err != nil {
-			return nil, fmt.Errorf("VRF %s: %w", name, err)
-		}
-		next := net.ParseIP(config.Source)
-		if source != nil && !source.Equal(next) {
-			return nil, fmt.Errorf("SRv6 exceptions in one namespace must share source and underlay table")
-		}
-		if source != nil && table != config.UnderlayTable {
-			return nil, fmt.Errorf("SRv6 exceptions in one namespace must share source and underlay table")
-		}
-		source, table = next, config.UnderlayTable
+	source, table, err := isolationDomainSourceAndTable(domains)
+	if err != nil {
+		return nil, err
 	}
 	if source == nil {
 		return nil, nil
@@ -537,7 +589,7 @@ func applyIsolationRules(current []isolationPolicyRule, desired []netlink.Rule, 
 	if err := deleteIsolationRules(obsolete, unix.FR_ACT_TO_TBL, ops.remove); err != nil {
 		return err
 	}
-	if source == nil {
+	if source == nil && len(desired) == 0 {
 		if err := resetRetiredSRv6Source(current, ops); err != nil {
 			return err
 		}
@@ -706,9 +758,9 @@ func checkIsolationRuleOwners(current []isolationPolicyRule) error {
 func isolationDomainSourceAndTable(domains map[string]SRv6Isolation) (net.IP, uint32, error) {
 	var source net.IP
 	var table uint32
-	for _, config := range domains {
+	for name, config := range domains {
 		if err := config.Validate(); err != nil {
-			return nil, 0, err
+			return nil, 0, fmt.Errorf("VRF %s: %w", name, err)
 		}
 		if source != nil && (!source.Equal(net.ParseIP(config.Source)) || table != config.UnderlayTable) {
 			return nil, 0, fmt.Errorf("SRv6 exceptions in one namespace must share source and underlay table")
@@ -752,8 +804,14 @@ func legacyLocatorTemplates(vrf string, current []isolationPolicyRule, source, a
 		if !ownedIsolationPolicyRule(entry) || lookup.IifName != vrf {
 			continue
 		}
-		if lookup.Src.IP.Equal(activeSource) {
+		if activeSource.Equal(net.IPv6zero) || lookup.Src.IP.Equal(activeSource) {
 			selectors = append(selectors, lookup.Dst.String())
+		}
+		// After a cleared source, only complete pairs for the requested source
+		// establish recovery coverage. Do not infer selectors from an arbitrary
+		// older source or silently drop a locator with an incomplete pair.
+		if activeSource.Equal(net.IPv6zero) && !lookup.Src.IP.Equal(source) {
+			continue
 		}
 		if !completeLegacyIsolationPair(lookup, current) {
 			continue
@@ -808,12 +866,52 @@ func conflictingLegacyIsolationLookup(desired, legacy []netlink.Rule) bool {
 			continue
 		}
 		for _, previous := range legacy {
-			if previous.Table != unix.RT_TABLE_MAIN && sameIsolationLookupSelector(previous, next) {
+			if previous.Type == unix.FR_ACT_TO_TBL && previous.IifName == next.IifName &&
+				previous.Table != next.Table && previous.Src.IP.Equal(next.Src.IP) &&
+				(previous.Dst.Contains(next.Dst.IP) || next.Dst.Contains(previous.Dst.IP)) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// Keep the VRF-specific lookup as evidence across retries. If deletion stops
+// after the shared lookup, its terminal can still shadow a nested main route.
+func shadowingLegacyRules(vpns []L3VPNParams, current []isolationPolicyRule, desired []netlink.Rule) []netlink.Rule {
+	legacy := map[string]bool{}
+	for _, vpn := range vpns {
+		if vpn.RoutingIsolation == nil {
+			legacy[vpn.VRF] = true
+		}
+	}
+	if len(legacy) == 0 {
+		return nil
+	}
+	keys := map[string]bool{}
+	for _, entry := range current {
+		rule := entry.rule
+		if !ownedIsolationPolicyRule(entry) || !legacy[rule.IifName] || rule.Type != unix.FR_ACT_TO_TBL || rule.Table == unix.RT_TABLE_MAIN {
+			continue
+		}
+		rule.IifName = "lo"
+		if !conflictingLegacyIsolationLookup(desired, []netlink.Rule{rule}) {
+			continue
+		}
+		keys[isolationRuleKey(rule)] = true
+		rule.Type, rule.Table = unix.FR_ACT_UNREACHABLE, 0
+		keys[isolationRuleKey(rule)] = true
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	var obsolete []netlink.Rule
+	for _, rule := range obsoleteIsolationRules(current, desired) {
+		if keys[isolationRuleKey(rule)] {
+			obsolete = append(obsolete, rule)
+		}
+	}
+	return obsolete
 }
 
 // Reserve room for both sources; accepting a full steady-state plan without

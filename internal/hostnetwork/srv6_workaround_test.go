@@ -86,7 +86,7 @@ var _ = Describe("Minimal SRv6 workaround", func() {
 		targetNS := fmt.Sprintf("/proc/self/fd/%d", left.ns)
 		params := []L3VPNParams{{VRF: "red", RoutingIsolation: config}}
 		for range 2 {
-			Expect(StageSRv6Isolation(targetNS, params, nil, "blue")).To(Succeed())
+			Expect(StageSRv6Isolation(targetNS, params, nil, nil, "blue")).To(Succeed())
 		}
 		Expect(netnamespace.In(left.ns, func() error {
 			Expect(getSRv6TunnelSource()).To(Equal(net.ParseIP(previousSource).To16()))

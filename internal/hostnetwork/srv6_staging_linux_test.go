@@ -44,6 +44,32 @@ func TestIsolationRotationCapacity(t *testing.T) {
 	}
 }
 
+func TestCombinedTransitionCapacity(t *testing.T) {
+	config := SRv6Isolation{Source: "2001:db8::1", UnderlayTable: 254, RemoteLocatorPrefixes: []string{"fc00:20::/48"}}
+	isolated := desiredIsolationRules(map[string]SRv6Isolation{"blue": config})
+	config.RemoteLocatorPrefixes = []string{"fc00:30::/48"}
+	legacy := desiredIsolationRules(map[string]SRv6Isolation{"red": config})
+	desired := uniqueIsolationPairs(isolated, legacy)
+	// Four available pairs suffice for either the isolated group's next rotation
+	// or both groups during the transition. A fifth reserved pair cannot fit.
+	current := []isolationPolicyRule{{rule: netlink.Rule{Priority: 9}, l3mdev: true}}
+	if err := validateIsolationRotationCapacity(isolated, current); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := planIsolationPriorities(desired, current); err != nil {
+		t.Fatal(err)
+	}
+	old := legacy[0]
+	old.Src = &net.IPNet{IP: net.ParseIP("2001:db8::2"), Mask: net.CIDRMask(128, 128)}
+	old.Priority = 1
+	terminal := old
+	terminal.Priority, terminal.Table, terminal.Type = 2, 0, unix.FR_ACT_UNREACHABLE
+	current = append(current, isolationPolicyRule{rule: old}, isolationPolicyRule{rule: terminal})
+	if _, err := planIsolationPriorities(desired, current); err == nil || err.Error() != "not enough priorities before IPv6 l3mdev rule 9" {
+		t.Fatalf("unexpected combined allocation result: %v", err)
+	}
+}
+
 func TestLegacyMainLookupConflict(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -54,7 +80,9 @@ func TestLegacyMainLookupConflict(t *testing.T) {
 		{name: "same selector different table", locator: "fc00:20::/48", table: 701, want: true},
 		{name: "already main", locator: "fc00:20::/48", table: 254},
 		{name: "different selector", locator: "fc00:30::/48", table: 701},
-		{name: "more specific selector", locator: "fc00:20:0:1::/64", table: 701},
+		{name: "more specific selector", locator: "fc00:20:0:1::/64", table: 701, want: true},
+		{name: "broader selector", locator: "fc00:20::/32", table: 701, want: true},
+		{name: "nested in main", locator: "fc00:20:0:1::/64", table: 254},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := SRv6Isolation{Source: "2001:db8::1", UnderlayTable: 254, RemoteLocatorPrefixes: []string{"fc00:20::/48"}}
@@ -64,6 +92,37 @@ func TestLegacyMainLookupConflict(t *testing.T) {
 			if got := conflictingLegacyIsolationLookup(desired, legacy); got != tc.want {
 				t.Fatalf("conflict=%v, want %v", got, tc.want)
 			}
+		})
+	}
+}
+
+func TestShadowingLegacyRulesAfterPartialRemoval(t *testing.T) {
+	const vrf = "red"
+	config := SRv6Isolation{Source: "2001:db8::1", UnderlayTable: 701, RemoteLocatorPrefixes: []string{"fc00:20::/48"}}
+	current := isolationFailureState(t, map[string]SRv6Isolation{vrf: config})
+	config.UnderlayTable = 254
+	config.RemoteLocatorPrefixes = []string{"fc00:20:0:1::/64"}
+	main, err := planIsolationPriorities(desiredIsolationRules(map[string]SRv6Isolation{"blue": config}), current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vpns := []L3VPNParams{{VRF: vrf}, {VRF: "blue", RoutingIsolation: &config}}
+	for _, want := range []int{2, 1, 0} {
+		stale := shadowingLegacyRules(vpns, current, main)
+		if len(stale) != want {
+			t.Fatalf("got %d shadowing rules, want %d", len(stale), want)
+		}
+		for _, rule := range stale {
+			if rule.IifName != "lo" || rule.Dst.String() != "fc00:20::/48" {
+				t.Fatalf("unexpected stale rule: %v", rule)
+			}
+		}
+		action := uint8(unix.FR_ACT_TO_TBL)
+		if want == 1 {
+			action = unix.FR_ACT_UNREACHABLE
+		}
+		current = slices.DeleteFunc(current, func(entry isolationPolicyRule) bool {
+			return ownedIsolationPolicyRule(entry) && entry.rule.IifName == "lo" && entry.rule.Type == action
 		})
 	}
 }
