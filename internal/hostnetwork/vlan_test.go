@@ -11,6 +11,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/openperouter/openperouter/internal/hostnetwork/bridgefdb"
 	"github.com/openperouter/openperouter/internal/netnamespace"
 	"github.com/stretchr/testify/require"
 	"github.com/vishvananda/netlink"
@@ -521,12 +522,14 @@ var _ = Describe("VLAN-aware VXLAN and endpoint primitives", func() {
 			Expect(ensurePortVlans(snapshot, bridge, newTrunk([]uint16{internalVLANID}),
 				withBridgeInterface())).To(Succeed())
 
-			Expect(ensureLocalFDBEntry(bridge, internalVLANID, mac)).To(Succeed())
+			fdb, err := bridgefdb.New(bridge)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(fdb.Ensure(internalVLANID, mac)).To(Succeed())
 			Expect(hasLocalFDBEntry(bridge, internalVLANID, mac)).To(BeTrue(),
 				"the anycast MAC must be installed as a local entry")
-			Expect(ensureLocalFDBEntry(bridge, internalVLANID, mac)).To(Succeed(), "install must be idempotent")
+			Expect(fdb.Ensure(internalVLANID, mac)).To(Succeed(), "install must be idempotent")
 
-			Expect(removeLocalFDBEntry(bridge, internalVLANID, mac)).To(Succeed())
+			Expect(fdb.Remove(internalVLANID, mac)).To(Succeed())
 			Expect(hasLocalFDBEntry(bridge, internalVLANID, mac)).To(BeFalse())
 			return nil
 		})).To(Succeed())

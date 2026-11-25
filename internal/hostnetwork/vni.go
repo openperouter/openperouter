@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	openpeerrors "github.com/openperouter/openperouter/internal/errors"
+	"github.com/openperouter/openperouter/internal/hostnetwork/bridgefdb"
 	"github.com/openperouter/openperouter/internal/ipvalidation"
 	"github.com/openperouter/openperouter/internal/netnamespace"
 	"github.com/openperouter/openperouter/internal/ovsmodel"
@@ -107,6 +108,12 @@ type VNIConfigurator struct {
 	// needs across every L2VNI on the same trunk, keyed by trunk id. It lives
 	// for the configurator's lifetime, i.e. one datapath reconcile.
 	trunkSnapshots map[string]*trunkPortSnapshot
+	// fdb caches each bridge's FDB for one reconcile pass, so a trunk with many
+	// tags does not dump the same table once per tag.
+	fdb bridgefdb.Set
+	// vrfLinks caches the VRFs resolved during the pass; they cannot change
+	// within one reconcile.
+	vrfLinks map[string]*netlink.Vrf
 }
 
 type HostMaster struct {
@@ -185,7 +192,7 @@ func (c *VNIConfigurator) SetupL3VNI(ctx context.Context, params L3VNIParams) er
 		return fmt.Errorf("SetupL3VNI: failed to setup VNI: %w", err)
 	}
 	if err := netnamespace.In(c.ns, func() error {
-		return enslaveEndpointToVRF(endpoint, params.VRF)
+		return c.enslaveEndpointToVRF(endpoint, params.VRF)
 	}); err != nil {
 		return fmt.Errorf("SetupL3VNI: failed to attach L3-SVI to VRF %s: %w", params.VRF, err)
 	}
@@ -305,41 +312,7 @@ func (c *VNIConfigurator) setupL2VNIRouterSide(params L2VNIParams, vethName stri
 		return fmt.Errorf("failed to configure access VLAN on pe veth %s: %w", peVeth.Attrs().Name, err)
 	}
 
-	return configureL2GatewayEndpoint(endpoint, bridge, internalVLANID, params)
-}
-
-// removeL2VNIGatewayState clears the gateway configuration a reused endpoint
-// may still carry for a VNI whose gateways were removed. The gateway addresses
-// are the permanent non-link-local ones installed by a previous configuration;
-// autoconfigured addresses belong to the kernel and are left alone. Of the
-// link-locals, only the VTEP-derived one is ours. vid selects the endpoint's
-// VLAN on bridge, which is the internal VLAN for a standalone VNI and the
-// trunk tag for a trunk-attached one.
-func removeL2VNIGatewayState(bridge *netlink.Bridge, endpoint netlink.Link, vid uint16, params L2VNIParams) error {
-	if err := removeAddresses(endpoint, netlink.FAMILY_ALL, Permanent(), ExcludeLinkLocal()); err != nil {
-		return fmt.Errorf("removing L2 gateway addresses from %s: %w", endpoint.Attrs().Name, err)
-	}
-
-	linkLocal, err := GatewayLinkLocal(params.VTEPIP)
-	if err != nil {
-		return err
-	}
-	desired, err := netlink.ParseAddr(linkLocal)
-	if err != nil {
-		return fmt.Errorf("failed to parse gateway link-local address %s: %w", linkLocal, err)
-	}
-	if err := removeAddresses(endpoint, netlink.FAMILY_V6, OnlyAddress(*desired)); err != nil {
-		return fmt.Errorf("removing gateway link-local address from %s: %w", endpoint.Attrs().Name, err)
-	}
-
-	mac, err := BridgeFixedMAC(params.VNI)
-	if err != nil {
-		return err
-	}
-	if err := removeLocalFDBEntry(bridge, vid, mac); err != nil {
-		return err
-	}
-	return nil
+	return c.configureL2GatewayEndpoint(endpoint, bridge, internalVLANID, params)
 }
 
 // SetupHostMaster attaches a host leg to its configured host master. vni only
@@ -412,6 +385,9 @@ func (c *VNIConfigurator) setupVNI(ctx context.Context, params VNIParams,
 		if err := ensureVlanToVNI(c.snapshot, svd, protinfo, uint32(params.VNI)); err != nil {
 			return err
 		}
+		if err := refreshBridgeMTU(bridge); err != nil {
+			return err
+		}
 		endpoint, err = ensureVLANEndpoint(c.snapshot, BridgeName(params.VNI), bridge, internalVLANID, endpointOptions...)
 		return err
 	})
@@ -422,8 +398,9 @@ func (c *VNIConfigurator) setupVNI(ctx context.Context, params VNIParams,
 }
 
 // enslaveEndpointToVRF binds the VLAN endpoint to its routing domain, or
-// detaches it when the VNI has no VRF.
-func enslaveEndpointToVRF(endpoint netlink.Link, vrfName string) error {
+// detaches it when the VNI has no VRF. The endpoint was resolved during this
+// pass, so its cached master index is current and no link re-read is needed.
+func (c *VNIConfigurator) enslaveEndpointToVRF(endpoint netlink.Link, vrfName string) error {
 	if vrfName == "" {
 		if endpoint.Attrs().MasterIndex == 0 {
 			return nil
@@ -431,15 +408,20 @@ func enslaveEndpointToVRF(endpoint netlink.Link, vrfName string) error {
 		if err := netlink.LinkSetNoMaster(endpoint); err != nil {
 			return fmt.Errorf("detaching VLAN endpoint %s from its master: %w", endpoint.Attrs().Name, err)
 		}
+		endpoint.Attrs().MasterIndex = 0
 		return nil
 	}
-	vrf, err := lookupVRF(vrfName)
+	vrf, err := c.lookupVRF(vrfName)
 	if err != nil {
 		return fmt.Errorf("could not find VRF %s for VLAN endpoint %s: %w", vrfName, endpoint.Attrs().Name, err)
 	}
-	if _, err := linkSetMaster(endpoint, vrf); err != nil {
+	if endpoint.Attrs().MasterIndex == vrf.Attrs().Index {
+		return nil
+	}
+	if err := netlink.LinkSetMaster(endpoint, vrf); err != nil {
 		return fmt.Errorf("failed to set VRF %s as master of VLAN endpoint %s: %w", vrfName, endpoint.Attrs().Name, err)
 	}
+	endpoint.Attrs().MasterIndex = vrf.Attrs().Index
 	return nil
 }
 
@@ -849,23 +831,16 @@ func tunnelEndpointIndex(snapshot *kernelSnapshot) (int, error) {
 // without gateways has any stale gateway state cleared instead. vid selects the
 // endpoint's VLAN on bridge: the internal VLAN for a standalone VNI, the trunk
 // tag for a trunk-attached one.
-func configureL2GatewayEndpoint(endpoint netlink.Link, bridge *netlink.Bridge, vid uint16,
+func (c *VNIConfigurator) configureL2GatewayEndpoint(endpoint netlink.Link, bridge *netlink.Bridge, vid uint16,
 	params L2VNIParams) error {
-	if err := enslaveEndpointToVRF(endpoint, params.VRF); err != nil {
+	if err := c.enslaveEndpointToVRF(endpoint, params.VRF); err != nil {
 		return fmt.Errorf("failed to attach gateway endpoint %s to VRF %s: %w", endpoint.Attrs().Name, params.VRF, err)
 	}
 
-	if len(params.L2GatewayIPs) == 0 {
-		return removeL2VNIGatewayState(bridge, endpoint, vid, params)
-	}
-
-	for _, ip := range params.L2GatewayIPs {
-		if err := AssignIPToInterface(endpoint, ip); err != nil {
-			return fmt.Errorf("failed to assign L2 gateway IP %s to %s: %w", ip, endpoint.Attrs().Name, err)
+	if len(params.L2GatewayIPs) > 0 {
+		if err := ensureBridgeFixedMacAddress(endpoint, params.VNI); err != nil {
+			return fmt.Errorf("failed to set gateway MAC address on %s: %w", endpoint.Attrs().Name, err)
 		}
-	}
-	if err := ensureBridgeFixedMacAddress(endpoint, params.VNI); err != nil {
-		return fmt.Errorf("failed to set gateway MAC address on %s: %w", endpoint.Attrs().Name, err)
 	}
 
 	// The kernel probes a stale IPv6 neighbor with a solicitation sourced from
@@ -877,15 +852,18 @@ func configureL2GatewayEndpoint(endpoint netlink.Link, bridge *netlink.Bridge, v
 	if err != nil {
 		return err
 	}
-	if err := ensureLinkLocalAddress(endpoint, linkLocal); err != nil {
-		return fmt.Errorf("failed to set gateway link-local address on %s: %w", endpoint.Attrs().Name, err)
+	if err := convergeL2GatewayAddresses(endpoint, params.L2GatewayIPs, linkLocal); err != nil {
+		return fmt.Errorf("failed to converge gateway addresses on %s: %w", endpoint.Attrs().Name, err)
 	}
 
 	mac, err := BridgeFixedMAC(params.VNI)
 	if err != nil {
 		return err
 	}
-	if err := ensureLocalFDBEntry(bridge, vid, mac); err != nil {
+	if len(params.L2GatewayIPs) == 0 {
+		return c.fdb.Remove(bridge, vid, mac)
+	}
+	if err := c.fdb.Ensure(bridge, vid, mac); err != nil {
 		// A concurrent kernel change can cut the FDB dump short; the entry can be
 		// installed on the next reconcile.
 		if errors.Is(err, netlink.ErrDumpInterrupted) {
@@ -894,4 +872,68 @@ func configureL2GatewayEndpoint(endpoint netlink.Link, bridge *netlink.Bridge, v
 		return err
 	}
 	return nil
+}
+
+// convergeL2GatewayAddresses converges endpoint's addresses from a single
+// listing. With gateways, it adds the missing gateway IPs and keeps exactly the
+// VTEP-derived link-local; without gateways, it removes the permanent
+// non-link-local addresses and the VTEP-derived link-local a previous
+// configuration left behind.
+func convergeL2GatewayAddresses(link netlink.Link, gatewayIPs []string, linkLocal string) error {
+	addresses, err := addrList(link, netlink.FAMILY_ALL)
+	if err != nil {
+		return fmt.Errorf("listing addresses on %s: %w", link.Attrs().Name, err)
+	}
+	desiredLinkLocal, err := netlink.ParseAddr(linkLocal)
+	if err != nil {
+		return fmt.Errorf("failed to parse gateway link-local address %s: %w", linkLocal, err)
+	}
+
+	if len(gatewayIPs) == 0 {
+		for _, addr := range addresses {
+			remove := matchesAddressFilters(addr, []AddressFilter{Permanent(), ExcludeLinkLocal()}) ||
+				matchesAddressFilters(addr, []AddressFilter{OnlyAddress(*desiredLinkLocal)})
+			if !remove {
+				continue
+			}
+			if err := netlink.AddrDel(link, &addr); err != nil {
+				return fmt.Errorf("removing address %s from %s: %w", addr.IPNet, link.Attrs().Name, err)
+			}
+		}
+		return nil
+	}
+
+	for _, ip := range gatewayIPs {
+		desired, err := netlink.ParseAddr(ip)
+		if err != nil {
+			return fmt.Errorf("failed to parse gateway address %s: %w", ip, err)
+		}
+		if err := addAddressIfMissing(link, &addresses, *desired); err != nil {
+			return fmt.Errorf("assigning L2 gateway IP %s to %s: %w", ip, link.Attrs().Name, err)
+		}
+	}
+	for _, addr := range addresses {
+		if !matchesAddressFilters(addr, []AddressFilter{OnlyLinkLocal(), ExcludeAddress(*desiredLinkLocal)}) {
+			continue
+		}
+		if err := netlink.AddrDel(link, &addr); err != nil {
+			return fmt.Errorf("removing address %s from %s: %w", addr.IPNet, link.Attrs().Name, err)
+		}
+	}
+	return addAddressIfMissing(link, &addresses, *desiredLinkLocal)
+}
+
+func (c *VNIConfigurator) lookupVRF(name string) (*netlink.Vrf, error) {
+	if vrf, ok := c.vrfLinks[name]; ok {
+		return vrf, nil
+	}
+	vrf, err := lookupVRF(name)
+	if err != nil {
+		return nil, err
+	}
+	if c.vrfLinks == nil {
+		c.vrfLinks = map[string]*netlink.Vrf{}
+	}
+	c.vrfLinks[name] = vrf
+	return vrf, nil
 }

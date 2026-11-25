@@ -12,11 +12,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/openperouter/openperouter/internal/hostnetwork/bridgefdb"
 	"github.com/openperouter/openperouter/internal/netnamespace"
 	"github.com/openperouter/openperouter/internal/ovsmodel"
 	"github.com/openperouter/openperouter/internal/sysctl"
 	"github.com/vishvananda/netlink"
-	"github.com/vishvananda/netlink/nl"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 )
@@ -49,6 +49,12 @@ type TrunkDeviceNames struct {
 	NamespaceSide string
 	Bridge        string
 	VXLan         string
+}
+
+// trunkVethLinks holds the two legs of a trunk's veth pair.
+type trunkVethLinks struct {
+	host   netlink.Link
+	router netlink.Link
 }
 
 // TrunkID returns the stable identifier of a trunk. It hashes namespace/name,
@@ -118,14 +124,12 @@ func trunkIDFromName(name, prefix string) (string, error) {
 func (c *VNIConfigurator) SetupL2Trunk(ctx context.Context, params L2TrunkParams) error {
 	names := TrunkDeviceNamesFor(params.Namespace, params.Name)
 
-	if err := ensureTrunkVeth(ctx, names, c.ns); err != nil {
+	veths, err := ensureTrunkVeth(ctx, names, c.ns)
+	if err != nil {
 		return fmt.Errorf("SetupL2Trunk: %w", err)
 	}
 
-	hostVeth, err := netlink.LinkByName(names.HostSide)
-	if err != nil {
-		return fmt.Errorf("SetupL2Trunk: failed to get host veth %s: %w", names.HostSide, err)
-	}
+	hostVeth := veths.host
 	if err := SetVethMTUForTunnelOverhead(hostVeth, c.underlayMTU, params.TunnelOverhead); err != nil {
 		return fmt.Errorf("SetupL2Trunk: failed to set MTU on host veth %s: %w", names.HostSide, err)
 	}
@@ -143,10 +147,7 @@ func (c *VNIConfigurator) SetupL2Trunk(ctx context.Context, params L2TrunkParams
 		if err != nil {
 			return err
 		}
-		routerVeth, err := netlink.LinkByName(names.NamespaceSide)
-		if err != nil {
-			return fmt.Errorf("could not find peer veth %s in the router namespace: %w", names.NamespaceSide, err)
-		}
+		routerVeth := veths.router
 		if err := SetVethMTUForTunnelOverhead(routerVeth, c.underlayMTU, params.TunnelOverhead); err != nil {
 			return fmt.Errorf("failed to set MTU on pe veth %s: %w", names.NamespaceSide, err)
 		}
@@ -191,49 +192,72 @@ func (c *VNIConfigurator) SetupL2Trunk(ctx context.Context, params L2TrunkParams
 	return nil
 }
 
-// trunkPortSnapshot caches one trunk's VLAN membership, tunnel mappings and
-// VNI filter entries across the several SetupL2TrunkVNI calls needed to bring
-// up every L2VNI on the trunk, so a trunk with many tags reads each device's
-// state once per reconcile instead of once per tag.
+// trunkPortSnapshot caches one trunk's devices and their VLAN membership,
+// tunnel mappings and VNI filter entries across the several SetupL2TrunkVNI
+// calls needed to bring up every L2VNI on the trunk, so a trunk with many tags
+// resolves and reads each device once per reconcile instead of once per tag.
 type trunkPortSnapshot struct {
-	routerVethVlans  []vlanMembership
-	bridgeVlans      []vlanMembership
-	svdVlans         []vlanMembership
-	svdMappings      []nl.TunnelInfo
-	svdFilterEntries []vniFilterRange
+	bridge          *netlink.Bridge
+	svd             netlink.Link
+	routerVeth      netlink.Link
+	routerVethVlans []vlanMembership
+	bridgeVlans     []vlanMembership
+	svdVlans        []vlanMembership
+	vniState        *vniMappingState
 }
 
-// copyVlanMemberships returns an independent copy of memberships so a trunk's
-// snapshot can be updated in place without mutating the reconcile snapshot.
-func copyVlanMemberships(memberships []vlanMembership) []vlanMembership {
-	return append([]vlanMembership(nil), memberships...)
-}
-
-// trunkSnapshotFor returns the cached snapshot for trunkID, building it from
-// the current kernel state the first time it's needed. SetupL2Trunk runs
-// before any SetupL2TrunkVNI call in a reconcile and adds no VLAN membership
-// of its own, so taking the snapshot lazily on first use is safe.
-func (c *VNIConfigurator) trunkSnapshotFor(routerVeth, bridge, svd netlink.Link, trunkID string) (*trunkPortSnapshot, error) {
+// trunkSnapshotFor returns the cached snapshot for trunkID, resolving the
+// trunk's devices and reading their state the first time it's needed.
+// SetupL2Trunk runs before any SetupL2TrunkVNI call in a reconcile and adds no
+// VLAN membership of its own, so taking the snapshot lazily on first use is
+// safe.
+func (c *VNIConfigurator) trunkSnapshotFor(names TrunkDeviceNames, trunkID string) (*trunkPortSnapshot, error) {
 	if snapshot, ok := c.trunkSnapshots[trunkID]; ok {
 		return snapshot, nil
 	}
-	routerVethVlans := copyVlanMemberships(c.snapshot.VLANs(routerVeth))
-	bridgeVlans := copyVlanMemberships(c.snapshot.VLANs(bridge))
-	svdVlans := copyVlanMemberships(c.snapshot.VLANs(svd))
-	svdMappings, err := vxlanTunnelMappings(svd.Attrs().Index)
+	bridgeLink, err := netlink.LinkByName(names.Bridge)
+	if err != nil {
+		return nil, fmt.Errorf("could not find trunk bridge %s: %w", names.Bridge, err)
+	}
+	bridge, ok := bridgeLink.(*netlink.Bridge)
+	if !ok {
+		return nil, fmt.Errorf("trunk switching device %s is not a bridge", names.Bridge)
+	}
+	svd, err := netlink.LinkByName(names.VXLan)
+	if err != nil {
+		return nil, fmt.Errorf("could not find trunk VXLAN %s: %w", names.VXLan, err)
+	}
+	routerVeth, err := netlink.LinkByName(names.NamespaceSide)
+	if err != nil {
+		return nil, fmt.Errorf("could not find trunk veth %s: %w", names.NamespaceSide, err)
+	}
+	if err := requireVlanTunnelReady(svd); err != nil {
+		return nil, err
+	}
+	routerVethVlans, err := portVlanMemberships(routerVeth)
 	if err != nil {
 		return nil, err
 	}
-	svdFilterEntries, err := vniFilterEntries(svd.Attrs().Index)
+	bridgeVlans, err := portVlanMemberships(bridge)
+	if err != nil {
+		return nil, err
+	}
+	svdVlans, err := portVlanMemberships(svd)
+	if err != nil {
+		return nil, err
+	}
+	vniState, err := newVNIMappingState(svd.Attrs().Index)
 	if err != nil {
 		return nil, err
 	}
 	snapshot := &trunkPortSnapshot{
-		routerVethVlans:  routerVethVlans,
-		bridgeVlans:      bridgeVlans,
-		svdVlans:         svdVlans,
-		svdMappings:      svdMappings,
-		svdFilterEntries: svdFilterEntries,
+		bridge:          bridge,
+		svd:             svd,
+		routerVeth:      routerVeth,
+		routerVethVlans: routerVethVlans,
+		bridgeVlans:     bridgeVlans,
+		svdVlans:        svdVlans,
+		vniState:        vniState,
 	}
 	c.trunkSnapshots[trunkID] = snapshot
 	return snapshot, nil
@@ -273,47 +297,28 @@ func (c *VNIConfigurator) SetupL2TrunkVNI(ctx context.Context, params L2VNIParam
 	return nil
 }
 
-// mapTrunkVIDToVNI resolves the trunk's shared devices and converges params'
-// VLAN tag onto them, returning the trunk bridge so the caller can attach
-// params' br-pe-<vni> endpoint to it.
+// mapTrunkVIDToVNI converges params' VLAN tag onto the trunk's shared devices,
+// returning the trunk bridge so the caller can attach params' br-pe-<vni>
+// endpoint to it. The devices and their snapshots are resolved once per trunk,
+// not once per tag.
 func (c *VNIConfigurator) mapTrunkVIDToVNI(names TrunkDeviceNames, params L2VNIParams, vid uint16) (*netlink.Bridge, error) {
-	bridgeLink, err := netlink.LinkByName(names.Bridge)
-	if err != nil {
-		return nil, fmt.Errorf("could not find trunk bridge %s: %w", names.Bridge, err)
-	}
-	bridge, ok := bridgeLink.(*netlink.Bridge)
-	if !ok {
-		return nil, fmt.Errorf("trunk switching device %s is not a bridge", names.Bridge)
-	}
-	svd, err := netlink.LinkByName(names.VXLan)
-	if err != nil {
-		return nil, fmt.Errorf("could not find trunk VXLAN %s: %w", names.VXLan, err)
-	}
-	routerVeth, err := netlink.LinkByName(names.NamespaceSide)
-	if err != nil {
-		return nil, fmt.Errorf("could not find trunk veth %s: %w", names.NamespaceSide, err)
-	}
-
-	snapshot, err := c.trunkSnapshotFor(routerVeth, bridge, svd, params.Trunk.TrunkID)
+	snapshot, err := c.trunkSnapshotFor(names, params.Trunk.TrunkID)
 	if err != nil {
 		return nil, err
 	}
-	if err := applyVlanMembership(routerVeth, vlanMembership{VID: vid},
+	if err := applyVlanMembership(snapshot.routerVeth, vlanMembership{VID: vid},
 		&snapshot.routerVethVlans); err != nil {
 		return nil, err
 	}
-	if err := applyVlanMembership(bridge, vlanMembership{VID: vid},
+	if err := applyVlanMembership(snapshot.bridge, vlanMembership{VID: vid},
 		&snapshot.bridgeVlans, withBridgeInterface()); err != nil {
 		return nil, err
 	}
-	if err := requireVlanTunnelReady(svd); err != nil {
-		return nil, fmt.Errorf("mapping VLAN %d to VNI %d: %w", vid, uint32(params.VNI), err)
-	}
-	if err := applyVlanToVNI(svd, vid, uint32(params.VNI),
-		&snapshot.svdVlans, &snapshot.svdMappings, &snapshot.svdFilterEntries); err != nil {
+	if err := applyVlanToVNI(snapshot.svd, vid, uint32(params.VNI),
+		&snapshot.svdVlans, snapshot.vniState); err != nil {
 		return nil, err
 	}
-	return bridge, nil
+	return snapshot.bridge, nil
 }
 
 // setupTrunkVNIEndpoint creates params' br-pe-<vni> endpoint on bridge and
@@ -338,7 +343,7 @@ func (c *VNIConfigurator) setupTrunkVNIEndpoint(bridge *netlink.Bridge, params L
 		}
 		return nil
 	}
-	return configureL2GatewayEndpoint(endpoint, bridge, vid, params)
+	return c.configureL2GatewayEndpoint(endpoint, bridge, vid, params)
 }
 
 func vlanIDForTag(tag int32) (uint16, error) {
@@ -542,16 +547,32 @@ func removeTrunkDevices(keepTrunkIDs map[string]struct{}, links []netlink.Link) 
 }
 
 func convergeSurvivingTrunks(snapshot *kernelSnapshot, desired map[string]map[uint16]uint32, links []netlink.Link) error {
+	trunkEndpoints := trunkEndpointsByParent(links)
 	var errs []error
 	for trunkID, mapping := range desired {
-		if err := convergeTrunk(snapshot, trunkID, mapping, links); err != nil {
+		if err := convergeTrunk(snapshot, trunkID, mapping, trunkEndpoints); err != nil {
 			errs = append(errs, fmt.Errorf("converging trunk %s: %w", trunkID, err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func convergeTrunk(snapshot *kernelSnapshot, trunkID string, desired map[uint16]uint32, links []netlink.Link) error {
+// trunkEndpointsByParent indexes the br-pe-<vni> endpoints from one link listing
+// by the bridge they are parented on, so each surviving trunk scans only its own
+// endpoints instead of the whole namespace.
+func trunkEndpointsByParent(links []netlink.Link) map[int][]*netlink.Vlan {
+	endpoints := map[int][]*netlink.Vlan{}
+	for _, link := range links {
+		endpoint, ok := link.(*netlink.Vlan)
+		if !ok {
+			continue
+		}
+		endpoints[endpoint.ParentIndex] = append(endpoints[endpoint.ParentIndex], endpoint)
+	}
+	return endpoints
+}
+
+func convergeTrunk(snapshot *kernelSnapshot, trunkID string, desired map[uint16]uint32, trunkEndpoints map[int][]*netlink.Vlan) error {
 	names := trunkDeviceNamesFromID(trunkID)
 	bridgeLink, err := netlink.LinkByName(names.Bridge)
 	if errors.As(err, &netlink.LinkNotFoundError{}) {
@@ -573,7 +594,7 @@ func convergeTrunk(snapshot *kernelSnapshot, trunkID string, desired map[uint16]
 		return fmt.Errorf("looking up trunk veth %s: %w", names.NamespaceSide, err)
 	}
 
-	if err := removeTrunkEndpoints(bridge, desired, links); err != nil {
+	if err := removeTrunkEndpoints(bridge, desired, trunkEndpoints[bridge.Index]); err != nil {
 		return err
 	}
 	if err := convergeTrunkMappings(svd, desired); err != nil {
@@ -592,45 +613,41 @@ func convergeTrunk(snapshot *kernelSnapshot, trunkID string, desired map[uint16]
 }
 
 func convergeTrunkMappings(svd netlink.Link, desired map[uint16]uint32) error {
-	mappings, err := vxlanTunnelMappings(svd.Attrs().Index)
+	state, err := newVNIMappingState(svd.Attrs().Index)
 	if err != nil {
 		return err
 	}
-	for _, mapping := range mappings {
-		if expected, ok := desired[mapping.Vid]; ok && expected == mapping.TunId {
+	for vid, vni := range state.mappings {
+		if expected, ok := desired[vid]; ok && expected == vni {
 			continue
 		}
-		if err := netlink.BridgeVlanDelTunnelInfo(svd, mapping.Vid, mapping.TunId, false, false); err != nil {
-			return fmt.Errorf("removing stale VLAN %d tunnel mapping from %s: %w", mapping.Vid, svd.Attrs().Name, err)
+		if err := state.remove(svd, vid); err != nil {
+			return err
 		}
 	}
-
+	// Cleanup removes stale mappings but leaves adding a missing one to setup,
+	// which reports its own per-resource error; the VNI filter table is still
+	// converged to the full desired set.
 	desiredVNIs := make(map[uint32]struct{}, len(desired))
 	for _, vni := range desired {
 		desiredVNIs[vni] = struct{}{}
 	}
-	entries, err := vniFilterEntries(svd.Attrs().Index)
-	if err != nil {
-		return err
-	}
-	return ensureVniFiltersCached(svd.Attrs().Index, desiredVNIs, &entries)
+	return state.convergeFilters(desiredVNIs)
 }
 
 // removeTrunkEndpoints deletes br-pe-<vni> endpoints parented on the trunk
 // bridge whose VNI no longer belongs to this trunk, removing their local FDB
 // entries first.
-func removeTrunkEndpoints(bridge *netlink.Bridge, desired map[uint16]uint32, links []netlink.Link) error {
+func removeTrunkEndpoints(bridge *netlink.Bridge, desired map[uint16]uint32, endpoints []*netlink.Vlan) error {
 	desiredVNIs := map[uint32]struct{}{}
 	for _, vni := range desired {
 		desiredVNIs[vni] = struct{}{}
 	}
 
 	var errs []error
-	for _, link := range links {
-		endpoint, ok := link.(*netlink.Vlan)
-		if !ok || endpoint.ParentIndex != bridge.Index {
-			continue
-		}
+	var fdb *bridgefdb.Cache
+	fdbErr := false
+	for _, endpoint := range endpoints {
 		vni, err := vniFromBridgeName(endpoint.Name)
 		if err != nil {
 			continue
@@ -643,8 +660,17 @@ func removeTrunkEndpoints(bridge *netlink.Bridge, desired map[uint16]uint32, lin
 			errs = append(errs, err)
 			continue
 		}
-		if err := removeLocalFDBEntry(bridge, uint16(endpoint.VlanId), mac); err != nil {
-			errs = append(errs, err)
+		if fdb == nil && !fdbErr {
+			fdb, err = bridgefdb.New(bridge)
+			if err != nil {
+				errs = append(errs, err)
+				fdbErr = true
+			}
+		}
+		if fdb != nil {
+			if err := fdb.Remove(uint16(endpoint.VlanId), mac); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		if err := netlink.LinkDel(endpoint); err != nil && !errors.Is(err, unix.ENODEV) {
 			errs = append(errs, fmt.Errorf("deleting trunk endpoint %s: %w", endpoint.Name, err))
@@ -746,12 +772,12 @@ func detachTrunkPortsFromOVSBridges(ctx context.Context, ovsClient *OVSClient, t
 // ensureTrunkVeth creates the trunk veth pair. Existence is keyed on the
 // router-side leg: the host-side leg can survive a namespace rebuild as an
 // orphan, and checking it would skip recreation.
-func ensureTrunkVeth(ctx context.Context, names TrunkDeviceNames, ns netns.NsHandle) error {
-	routerSideExists := false
+func ensureTrunkVeth(ctx context.Context, names TrunkDeviceNames, ns netns.NsHandle) (trunkVethLinks, error) {
+	var routerVeth netlink.Link
 	err := netnamespace.In(ns, func() error {
-		_, err := netlink.LinkByName(names.NamespaceSide)
+		link, err := netlink.LinkByName(names.NamespaceSide)
 		if err == nil {
-			routerSideExists = true
+			routerVeth = link
 			return nil
 		}
 		if errors.As(err, &netlink.LinkNotFoundError{}) {
@@ -760,23 +786,39 @@ func ensureTrunkVeth(ctx context.Context, names TrunkDeviceNames, ns netns.NsHan
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("looking up trunk veth %s: %w", names.NamespaceSide, err)
-	}
-	if routerSideExists {
-		return nil
+		return trunkVethLinks{}, fmt.Errorf("looking up trunk veth %s: %w", names.NamespaceSide, err)
 	}
 
-	if hostLeg, err := netlink.LinkByName(names.HostSide); err == nil {
-		if err := netlink.LinkDel(hostLeg); err != nil && !errors.Is(err, unix.ENODEV) {
-			return fmt.Errorf("deleting stale host leg %s: %w", names.HostSide, err)
+	if routerVeth == nil {
+		if hostLeg, err := netlink.LinkByName(names.HostSide); err == nil {
+			if err := netlink.LinkDel(hostLeg); err != nil && !errors.Is(err, unix.ENODEV) {
+				return trunkVethLinks{}, fmt.Errorf("deleting stale host leg %s: %w", names.HostSide, err)
+			}
 		}
+
+		hostVeth, err := setupNamespacedVeth(ctx, VethNames{
+			HostSide:      names.HostSide,
+			NamespaceSide: names.NamespaceSide,
+		}, ns)
+		if err != nil {
+			return trunkVethLinks{}, err
+		}
+		err = netnamespace.In(ns, func() error {
+			var err error
+			routerVeth, err = netlink.LinkByName(names.NamespaceSide)
+			return err
+		})
+		if err != nil {
+			return trunkVethLinks{}, fmt.Errorf("could not find peer veth %s in the router namespace: %w", names.NamespaceSide, err)
+		}
+		return trunkVethLinks{host: hostVeth, router: routerVeth}, nil
 	}
 
-	_, err = setupNamespacedVeth(ctx, VethNames{
-		HostSide:      names.HostSide,
-		NamespaceSide: names.NamespaceSide,
-	}, ns)
-	return err
+	hostVeth, err := netlink.LinkByName(names.HostSide)
+	if err != nil {
+		return trunkVethLinks{}, fmt.Errorf("failed to get host veth %s: %w", names.HostSide, err)
+	}
+	return trunkVethLinks{host: hostVeth, router: routerVeth}, nil
 }
 
 // ensureLinkAlias records <namespace>/<name> on a device so an operator can map

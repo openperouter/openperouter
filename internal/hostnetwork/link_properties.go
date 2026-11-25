@@ -24,13 +24,23 @@ func AssignIPToInterface(link netlink.Link, address string) error {
 	if err != nil {
 		return fmt.Errorf("AssignIPToInterface: failed to parse address %s for interface %s: %w", address, link.Attrs().Name, err)
 	}
-
-	hasIP, err := interfaceHasIP(link, address)
+	addresses, err := addrList(link, netlink.FAMILY_ALL)
 	if err != nil {
-		return err
+		return fmt.Errorf("AssignIPToInterface: failed to list addresses for interface %s: %w", link.Attrs().Name, err)
 	}
-	if hasIP {
-		return nil
+	if err := addAddressIfMissing(link, &addresses, *addr); err != nil {
+		return fmt.Errorf("AssignIPToInterface: failed to add address %s to interface %s: %w", address, link.Attrs().Name, err)
+	}
+	return nil
+}
+
+// addAddressIfMissing adds desired to link unless addresses already contains it,
+// and appends it to addresses when it does.
+func addAddressIfMissing(link netlink.Link, addresses *[]netlink.Addr, desired netlink.Addr) error {
+	for _, addr := range *addresses {
+		if sameAddress(addr, desired) {
+			return nil
+		}
 	}
 	// Skip duplicate address detection: the addresses are either allocated per
 	// node or, like the anycast L2 gateway, shared on purpose, so DAD only keeps
@@ -38,11 +48,11 @@ func AssignIPToInterface(link netlink.Link, address string) error {
 	// session established in that window advertises the link-local address as
 	// the IPv6 next hop for its whole lifetime. The kernel ignores the flag on
 	// IPv4 addresses.
-	addr.Flags |= unix.IFA_F_NODAD
-	err = netlink.AddrAdd(link, addr)
-	if err != nil {
-		return fmt.Errorf("AssignIPToInterface: failed to add address %s to interface %s, err %v", address, link.Attrs().Name, err)
+	desired.Flags |= unix.IFA_F_NODAD
+	if err := netlink.AddrAdd(link, &desired); err != nil {
+		return err
 	}
+	*addresses = append(*addresses, desired)
 	return nil
 }
 
@@ -346,20 +356,6 @@ func LinkExists(name string) (bool, error) {
 		return false, fmt.Errorf("failed to find link %s: %w", name, err)
 	}
 	return true, nil
-}
-
-// ensureLinkLocalAddress converges the IPv6 link-local addresses of link to
-// address. Addresses left behind by a previous VTEP are removed, so the source
-// used for neighbor discovery stays unique across the nodes of an L2 domain.
-func ensureLinkLocalAddress(link netlink.Link, address string) error {
-	desired, err := netlink.ParseAddr(address)
-	if err != nil {
-		return fmt.Errorf("failed to parse link-local address %s: %w", address, err)
-	}
-	if err := removeAddresses(link, netlink.FAMILY_V6, OnlyLinkLocal(), ExcludeAddress(*desired)); err != nil {
-		return fmt.Errorf("failed to converge link-local addresses on %s: %w", link.Attrs().Name, err)
-	}
-	return AssignIPToInterface(link, address)
 }
 
 func sameAddress(a, b netlink.Addr) bool {
