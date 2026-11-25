@@ -22,6 +22,7 @@ package hostnetwork
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -306,11 +307,55 @@ func withoutVlanMembership(memberships []vlanMembership, vid uint16) []vlanMembe
 // the kernel directly rather than the reconcile snapshot, for callers outside a
 // VNIConfigurator pass.
 func portVlanMemberships(link netlink.Link) ([]vlanMembership, error) {
-	all, err := netlink.BridgeVlanList()
+	entries, err := bridgeVlanListForLink(int32(link.Attrs().Index))
 	if err != nil {
 		return nil, fmt.Errorf("listing VLAN memberships: %w", err)
 	}
-	return expandVlanMemberships(all[int32(link.Attrs().Index)]), nil
+	return expandVlanMemberships(entries), nil
+}
+
+// bridgeVlanListForLink returns the bridge VLAN entries of one device. Asking
+// for the link index keeps the kernel from walking every bridge port on the
+// node, which netlink.BridgeVlanList does: the trunk path reads several ports
+// per reconcile and every standalone VNI reads its own VXLAN.
+func bridgeVlanListForLink(index int32) ([]*nl.BridgeVlanInfo, error) {
+	req := nl.NewNetlinkRequest(unix.RTM_GETLINK, unix.NLM_F_DUMP)
+	ifInfo := nl.NewIfInfomsg(unix.AF_BRIDGE)
+	ifInfo.Index = index
+	req.AddData(ifInfo)
+	req.AddData(nl.NewRtAttr(unix.IFLA_EXT_MASK, nl.Uint32Attr(uint32(nl.RTEXT_FILTER_BRVLAN))))
+
+	messages, err := req.Execute(unix.NETLINK_ROUTE, unix.RTM_NEWLINK)
+	if err != nil && !errors.Is(err, nl.ErrDumpInterrupted) {
+		return nil, err
+	}
+
+	var entries []*nl.BridgeVlanInfo
+	for _, message := range messages {
+		msg := nl.DeserializeIfInfomsg(message)
+		if msg.Index != index {
+			continue
+		}
+		attrs, err := nl.ParseRouteAttr(message[msg.Len():])
+		if err != nil {
+			return nil, err
+		}
+		for _, attr := range attrs {
+			if attr.Attr.Type != unix.IFLA_AF_SPEC {
+				continue
+			}
+			nested, err := nl.ParseRouteAttr(attr.Value)
+			if err != nil {
+				return nil, err
+			}
+			for _, nestedAttr := range nested {
+				if nestedAttr.Attr.Type == nl.IFLA_BRIDGE_VLAN_INFO {
+					entries = append(entries, nl.DeserializeBridgeVlanInfo(nestedAttr.Value))
+				}
+			}
+		}
+	}
+	return entries, err
 }
 
 func expandVlanMemberships(entries []*nl.BridgeVlanInfo) []vlanMembership {
