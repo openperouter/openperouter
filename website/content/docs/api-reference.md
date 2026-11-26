@@ -468,7 +468,8 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `nodeSelector` _[LabelSelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v/#labelselector-v1-meta)_ | nodeSelector specifies which nodes this L2Trunk applies to.<br />If empty or not specified, applies to all nodes. |  | Optional: \{\} <br /> |
-| `type` _[L2TrunkType](#l2trunktype)_ | type selects the kind of port that carries the trunk's tagged traffic. |  | Enum: [SRIOV] <br />Required: \{\} <br /> |
+| `type` _[L2TrunkType](#l2trunktype)_ | type selects the kind of port that carries the trunk's tagged traffic. |  | Enum: [Host SRIOV] <br />Required: \{\} <br /> |
+| `hostMaster` _[HostMaster](#hostmaster)_ | hostMaster is the host bridge the trunk's host-side interface is<br />attached to, as defined by the standalone L2VNI, except that<br />lifecycle must be External because an L2Trunk has no VNI to name<br />a managed bridge after. Can only be set when type is "Host";<br />when omitted, the host-side interface is left for external attachment.<br />Immutable. |  | Optional: \{\} <br /> |
 | `sriov` _[SRIOVTrunkConfig](#sriovtrunkconfig)_ | sriov selects the SR-IOV VF used as the trunk port. The VF is bound<br />to grout and no host-side interface is created. Must be set when<br />type is "SRIOV". Only supported by the grout data path.<br />Immutable. |  | Optional: \{\} <br /> |
 
 

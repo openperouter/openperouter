@@ -40,9 +40,10 @@ type L2TrunkSpec struct {
 	Type L2TrunkType `json:"type,omitempty"`
 
 	// hostMaster is the host bridge the trunk's host-side interface is
-	// attached to, as defined by the standalone L2VNI. Can only be set when
-	// type is "Host"; when omitted, the host-side interface is left for
-	// external attachment.
+	// attached to, as defined by the standalone L2VNI, except that
+	// lifecycle must be External because an L2Trunk has no VNI to name
+	// a managed bridge after. Can only be set when type is "Host";
+	// when omitted, the host-side interface is left for external attachment.
 	// Immutable.
 	// +optional
 	HostMaster *HostMaster `json:"hostMaster,omitempty"`
