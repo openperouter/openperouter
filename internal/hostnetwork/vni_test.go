@@ -15,6 +15,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/openperouter/openperouter/internal/netnamespace"
+	"github.com/openperouter/openperouter/internal/sysctl"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netlink/nl"
 	"github.com/vishvananda/netns"
@@ -1092,6 +1093,8 @@ func validateL2VNI(g Gomega, params L2VNIParams) {
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(hasLocalFDBEntry(switchingBridge, internalVLANID, mac)).To(BeFalse(),
 			"no-gateway VNI must not have a local FDB entry")
+		g.Expect(sysctl.Read(sysctl.DisableIPv4Forwarding(endpointLink.Attrs().Name))).To(Equal("0"))
+		g.Expect(sysctl.Read(sysctl.DisableIPv6Forwarding(endpointLink.Attrs().Name))).To(Equal("0"))
 		return
 	}
 

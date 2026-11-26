@@ -67,6 +67,11 @@ func LinksInNamespace(ns netns.NsHandle) ([]netlink.Link, error) {
 	return links, nil
 }
 
+// VLANs returns the cached bridge VLAN memberships of link.
+func (s *kernelSnapshot) VLANs(link netlink.Link) []vlanMembership {
+	return s.vlansByIndex[link.Attrs().Index]
+}
+
 // refreshVLANs re-reads the VLAN memberships of bridge and its ports from the
 // kernel and records them. Clearing the default PVID removes the implicit
 // untagged VLAN 1 from the bridge and every port, and a port's memberships
