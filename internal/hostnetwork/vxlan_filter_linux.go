@@ -112,7 +112,15 @@ func ensureVniFilters(index int, desired map[uint32]struct{}) error {
 	if err != nil {
 		return err
 	}
-	stale, missing := vniFilterChanges(entries, desired)
+	return ensureVniFiltersCached(index, desired, &entries)
+}
+
+// ensureVniFiltersCached converges the device's VNI filter table to exactly
+// desired against entries, the caller's own snapshot of the table, without
+// re-reading it. Shared trunk devices use it to converge the whole table once
+// per L2VNI against the mappings they already hold.
+func ensureVniFiltersCached(index int, desired map[uint32]struct{}, entries *[]vniFilterRange) error {
+	stale, missing := vniFilterChanges(*entries, desired)
 	for _, vni := range stale {
 		if err := applyVniFilter(unix.RTM_DELTUNNEL, index, vni); err != nil {
 			return fmt.Errorf("removing stale VNI %d from VXLAN %d VNI filters: %w", vni, index, err)
@@ -123,6 +131,13 @@ func ensureVniFilters(index int, desired map[uint32]struct{}) error {
 			return fmt.Errorf("adding VNI %d to VXLAN %d VNI filters: %w", vni, index, err)
 		}
 	}
+	// Record the converged table as individual entries: ranges are expanded
+	// when compared, so the representation only has to name every VNI once.
+	converged := make([]vniFilterRange, 0, len(desired))
+	for vni := range desired {
+		converged = append(converged, vniFilterRange{Start: vni, End: vni})
+	}
+	*entries = converged
 	return nil
 }
 
@@ -154,6 +169,15 @@ func applyVniFilter(command, index int, vni uint32) error {
 	entry := vniFilterRange{Start: vni, End: vni}
 	_, err := vniFilterRequest(command, index, entry).Execute(unix.NETLINK_ROUTE, 0)
 	return err
+}
+
+// deleteVniFilterEntry deletes an already-read VNI filter entry without
+// re-reading the table.
+func deleteVniFilterEntry(index int, entry vniFilterRange) error {
+	if _, err := vniFilterRequest(unix.RTM_DELTUNNEL, index, entry).Execute(unix.NETLINK_ROUTE, 0); err != nil {
+		return fmt.Errorf("removing VNI %d-%d from VXLAN %d VNI filters: %w", entry.Start, entry.End, index, err)
+	}
+	return nil
 }
 
 // vxlanTunnelMappings returns the VLAN-to-VNI tunnel mappings of a single
