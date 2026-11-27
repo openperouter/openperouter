@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 
+	openpeerrors "github.com/openperouter/openperouter/internal/errors"
 	"github.com/openperouter/openperouter/internal/netnamespace"
 	"github.com/openperouter/openperouter/internal/ovsmodel"
 	libovsclient "github.com/ovn-kubernetes/libovsdb/client"
@@ -282,7 +283,7 @@ func (c *VNIConfigurator) setupL2VNIRouterSide(params L2VNIParams, vethName stri
 	}
 
 	if len(params.L2GatewayIPs) == 0 {
-		return nil
+		return removeL2VNIGatewayState(bridge, endpoint, params)
 	}
 
 	for _, ip := range params.L2GatewayIPs {
@@ -310,6 +311,43 @@ func (c *VNIConfigurator) setupL2VNIRouterSide(params L2VNIParams, vethName stri
 		return err
 	}
 	if err := ensureLocalFDBEntry(bridge, internalVLANID, mac); err != nil {
+		// A concurrent kernel change can cut the FDB dump short; the entry can be
+		// installed on the next reconcile.
+		if errors.Is(err, netlink.ErrDumpInterrupted) {
+			return fmt.Errorf("%w: %w", openpeerrors.ErrTransient, err)
+		}
+		return err
+	}
+	return nil
+}
+
+// removeL2VNIGatewayState clears the gateway configuration a reused endpoint
+// may still carry for a VNI whose gateways were removed. The gateway addresses
+// are the permanent non-link-local ones installed by a previous configuration;
+// autoconfigured addresses belong to the kernel and are left alone. Of the
+// link-locals, only the VTEP-derived one is ours.
+func removeL2VNIGatewayState(bridge *netlink.Bridge, endpoint netlink.Link, params L2VNIParams) error {
+	if err := removeAddresses(endpoint, netlink.FAMILY_ALL, Permanent(), ExcludeLinkLocal()); err != nil {
+		return fmt.Errorf("removing L2 gateway addresses from %s: %w", endpoint.Attrs().Name, err)
+	}
+
+	linkLocal, err := GatewayLinkLocal(params.VTEPIP)
+	if err != nil {
+		return err
+	}
+	desired, err := netlink.ParseAddr(linkLocal)
+	if err != nil {
+		return fmt.Errorf("failed to parse gateway link-local address %s: %w", linkLocal, err)
+	}
+	if err := removeAddresses(endpoint, netlink.FAMILY_V6, OnlyAddress(*desired)); err != nil {
+		return fmt.Errorf("removing gateway link-local address from %s: %w", endpoint.Attrs().Name, err)
+	}
+
+	mac, err := BridgeFixedMAC(params.VNI)
+	if err != nil {
+		return err
+	}
+	if err := removeLocalFDBEntry(bridge, internalVLANID, mac); err != nil {
 		return err
 	}
 	return nil
