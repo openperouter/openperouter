@@ -84,6 +84,14 @@ func excludeAddress(desired netlink.Addr) AddressFilter {
 	}
 }
 
+// onlyAddress matches only the given address, so a convergence can remove the
+// address it installed without touching the ones the kernel owns.
+func onlyAddress(desired netlink.Addr) AddressFilter {
+	return func(addr netlink.Addr) bool {
+		return sameAddress(addr, desired)
+	}
+}
+
 // onlyLinkLocal matches the IPv6 link-local addresses the kernel derives from
 // the interface MAC.
 func onlyLinkLocal() AddressFilter {
@@ -98,6 +106,14 @@ func onlyLinkLocal() AddressFilter {
 func autoconfigured() AddressFilter {
 	return func(addr netlink.Addr) bool {
 		return addr.Flags&unix.IFA_F_PERMANENT == 0 && !addr.IP.IsLinkLocalUnicast()
+	}
+}
+
+// permanent matches the addresses explicitly configured on the interface, as
+// opposed to the ones the kernel autoconfigured from router advertisements.
+func permanent() AddressFilter {
+	return func(addr netlink.Addr) bool {
+		return addr.Flags&unix.IFA_F_PERMANENT != 0
 	}
 }
 
