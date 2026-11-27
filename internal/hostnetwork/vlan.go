@@ -37,6 +37,8 @@ const (
 	// internalVLANID is the private VLAN that carries an L2VNI or L3VNI on its
 	// dedicated switching bridge. It never leaves the node.
 	internalVLANID uint16 = 1
+	// maxVLANID is the highest usable 802.1Q VLAN ID.
+	maxVLANID = 4094
 
 	switchingBridgePrefix = "br-vl-"
 )
