@@ -246,6 +246,7 @@ func groutChartValues(envConfig envconfig.EnvConfig, grout *operatorapi.GroutCon
 		"enabled":     true,
 		"testMode":    envConfig.GroutTestMode,
 		"tapUnderlay": envConfig.GroutTapUnderlay,
+		"emulatedVFs": envConfig.GroutEmulatedVFs,
 		"image": map[string]any{
 			"repository": groutImage.Repo,
 			"tag":        groutImage.Tag,
