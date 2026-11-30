@@ -35,7 +35,20 @@ func RemoveNonConfiguredVRFsInNamespace(ns netns.NsHandle, vrfs map[string]bool)
 
 func removeNonConfiguredVRFs(ns netns.NsHandle, vrfs map[string]bool) error {
 	return netnamespace.In(ns, func() error {
-		return errors.Join(removeNamespaceSideVRFs(vrfs)...)
+		links, err := netlink.LinkList()
+		if err != nil {
+			return fmt.Errorf("RemoveNonConfiguredVRFs: failed to list links: %w", err)
+		}
+		return errors.Join(removeNamespaceSideVRFs(links, vrfs)...)
+	})
+}
+
+// RemoveNonConfiguredVRFsFromLinks removes the leftover VRFs using a listing
+// the caller already took, so one reconcile does not list the router links
+// once per cleanup pass.
+func RemoveNonConfiguredVRFsFromLinks(ns netns.NsHandle, links []netlink.Link, vrfs map[string]bool) error {
+	return netnamespace.In(ns, func() error {
+		return errors.Join(removeNamespaceSideVRFs(links, vrfs)...)
 	})
 }
 
@@ -157,12 +170,7 @@ func removeHostSideVeths(links []netlink.Link, prefix string, configured map[int
 	return failedDeletes
 }
 
-func removeNamespaceSideVRFs(vrfs map[string]bool) []error {
-	links, err := netlink.LinkList()
-	if err != nil {
-		return []error{fmt.Errorf("removeNamespaceSideVRFs: failed to list links: %w", err)}
-	}
-
+func removeNamespaceSideVRFs(links []netlink.Link, vrfs map[string]bool) []error {
 	var failedDeletes []error
 	for _, l := range links {
 		if l.Type() != VRFLinkType {
