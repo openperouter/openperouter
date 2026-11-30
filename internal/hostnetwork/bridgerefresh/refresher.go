@@ -71,6 +71,13 @@ func (r *BridgeRefresher) Start(ctx context.Context) {
 	slog.Info("started bridge refresher", "bridge", r.bridgeName, "vni", r.vni)
 }
 
+// matches reports whether the refresher serves the same bridge in the same
+// namespace as params. The VNI is the registry key; the namespace is the only
+// other parameter the refresh loop reads.
+func (r *BridgeRefresher) matches(params hostnetwork.L2VNIParams) bool {
+	return r.namespace == params.TargetNS
+}
+
 // Stop gracefully stops the refresher and waits for it to finish.
 // It is safe to call multiple times.
 func (r *BridgeRefresher) Stop() {
