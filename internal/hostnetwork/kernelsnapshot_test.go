@@ -1,86 +1,110 @@
 // SPDX-License-Identifier:Apache-2.0
 
+//go:build runasroot
+
 package hostnetwork
 
 import (
-	"testing"
-
-	"github.com/stretchr/testify/require"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/openperouter/openperouter/internal/netnamespace"
 	"github.com/vishvananda/netlink"
-	"github.com/vishvananda/netlink/nl"
 	"github.com/vishvananda/netns"
 )
 
-func TestKernelSnapshotLookups(t *testing.T) {
-	links := []netlink.Link{
-		&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "br-vl-100", Index: 7}},
-		&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "vni100", Index: 9}},
-	}
-	vlans := map[int32][]*nl.BridgeVlanInfo{
-		7: {
-			{Vid: 1, Flags: nl.BRIDGE_VLAN_INFO_PVID | nl.BRIDGE_VLAN_INFO_UNTAGGED},
-			{Vid: 10, Flags: nl.BRIDGE_VLAN_INFO_RANGE_BEGIN},
-			{Vid: 11, Flags: nl.BRIDGE_VLAN_INFO_RANGE_END},
-		},
-	}
+var _ = Describe("kernelSnapshot", func() {
+	const nsName = "kernelsnapshottest"
+	var ns netns.NsHandle
 
-	snapshot := newkernelSnapshot(links, vlans)
+	BeforeEach(func() {
+		cleanTest(nsName)
+		ns = createTestNS(nsName)
+		DeferCleanup(func() {
+			Expect(ns.Close()).To(Succeed())
+		})
+	})
+	AfterEach(func() {
+		cleanTest(nsName)
+	})
 
-	byName, found := snapshot.linksByName["vni100"]
-	require.True(t, found)
-	require.Equal(t, 9, byName.Attrs().Index)
+	It("indexes links by name and index and expands VLAN memberships", func() {
+		var snapshot *kernelSnapshot
+		Expect(netnamespace.In(ns, func() error {
+			bridge := &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Name: "br-lookups"}}
+			if err := netlink.LinkAdd(bridge); err != nil {
+				return err
+			}
+			for _, vid := range []uint16{10, 11} {
+				if err := netlink.BridgeVlanAdd(bridge, vid, false, false, true, false); err != nil {
+					return err
+				}
+			}
+			dummy := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "vni100"}}
+			if err := netlink.LinkAdd(dummy); err != nil {
+				return err
+			}
+			links, err := LinksInNamespace(ns)
+			if err != nil {
+				return err
+			}
+			var snapErr error
+			snapshot, snapErr = newKernelSnapshot(ns, links)
+			return snapErr
+		})).To(Succeed())
 
-	byIndex, found := snapshot.linksByIndex[7]
-	require.True(t, found)
-	require.Equal(t, "br-vl-100", byIndex.Attrs().Name)
+		byName, found := snapshot.linksByName["vni100"]
+		Expect(found).To(BeTrue())
+		bridge, found := snapshot.linksByName["br-lookups"]
+		Expect(found).To(BeTrue())
 
-	_, found = snapshot.linksByName["missing"]
-	require.False(t, found)
-	_, found = snapshot.linksByIndex[404]
-	require.False(t, found)
+		byIndex, found := snapshot.linksByIndex[bridge.Attrs().Index]
+		Expect(found).To(BeTrue())
+		Expect(byIndex.Attrs().Name).To(Equal("br-lookups"))
 
-	require.Equal(t, []vlanMembership{
-		{VID: 1, PVID: true, Untagged: true},
-		{VID: 10},
-		{VID: 11},
-	}, snapshot.vlansByIndex[byIndex.Attrs().Index])
-	require.Empty(t, snapshot.vlansByIndex[byName.Attrs().Index],
-		"a link without memberships has an empty view")
-}
+		_, found = snapshot.linksByName["missing"]
+		Expect(found).To(BeFalse())
+		_, found = snapshot.linksByIndex[1<<20]
+		Expect(found).To(BeFalse())
 
-func TestKernelSnapshotMutations(t *testing.T) {
-	snapshot := newkernelSnapshot(nil, nil)
-	link := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "br-vl-200", Index: 11}}
+		Expect(snapshot.vlansByIndex[bridge.Attrs().Index]).To(ConsistOf(
+			vlanMembership{VID: 1, PVID: true, Untagged: true},
+			vlanMembership{VID: 10},
+			vlanMembership{VID: 11},
+		))
+		Expect(snapshot.vlansByIndex[byName.Attrs().Index]).To(BeEmpty(),
+			"a link without memberships has an empty view")
+	})
 
-	snapshot.add(link)
-	added, found := snapshot.linksByName["br-vl-200"]
-	require.True(t, found)
-	require.Same(t, link, added)
-	require.Equal(t, []netlink.Link{link}, snapshot.links)
+	It("records links added, replaced and removed during the pass", func() {
+		var snapshot *kernelSnapshot
+		Expect(netnamespace.In(ns, func() error {
+			var err error
+			snapshot, err = newKernelSnapshot(ns, nil)
+			return err
+		})).To(Succeed())
+		link := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "br-vl-200", Index: 11}}
 
-	memberships := []vlanMembership{{VID: 1, PVID: true, Untagged: true}}
-	snapshot.vlansByIndex[link.Attrs().Index] = memberships
-	require.Equal(t, memberships, snapshot.vlansByIndex[link.Attrs().Index])
+		snapshot.add(link)
+		added, found := snapshot.linksByName["br-vl-200"]
+		Expect(found).To(BeTrue())
+		Expect(added).To(BeIdenticalTo(link))
+		Expect(snapshot.links).To(Equal([]netlink.Link{link}))
 
-	delete(snapshot.vlansByIndex, link.Attrs().Index)
-	require.Empty(t, snapshot.vlansByIndex[link.Attrs().Index], "forgetting a link's memberships clears them")
+		memberships := []vlanMembership{{VID: 1, PVID: true, Untagged: true}}
+		snapshot.vlansByIndex[link.Attrs().Index] = memberships
+		Expect(snapshot.vlansByIndex[link.Attrs().Index]).To(Equal(memberships))
 
-	snapshot.remove(link)
-	_, found = snapshot.linksByName["br-vl-200"]
-	require.False(t, found, "a removed link is gone by name")
-	_, found = snapshot.linksByIndex[11]
-	require.False(t, found, "a removed link is gone by index")
-	require.Empty(t, snapshot.vlansByIndex[link.Attrs().Index], "a removed link loses its memberships")
-	require.Empty(t, snapshot.links)
-}
+		delete(snapshot.vlansByIndex, link.Attrs().Index)
+		Expect(snapshot.vlansByIndex[link.Attrs().Index]).To(BeEmpty(),
+			"forgetting a link's memberships clears them")
 
-// snapshotInTestNS returns a snapshot of the network namespace the caller is
-// currently in.
-func snapshotInTestNS() (*kernelSnapshot, error) {
-	ns, err := netns.Get()
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = ns.Close() }()
-	return snapshotNamespace(ns)
-}
+		snapshot.remove(link)
+		_, found = snapshot.linksByName["br-vl-200"]
+		Expect(found).To(BeFalse(), "a removed link is gone by name")
+		_, found = snapshot.linksByIndex[11]
+		Expect(found).To(BeFalse(), "a removed link is gone by index")
+		Expect(snapshot.vlansByIndex[link.Attrs().Index]).To(BeEmpty(),
+			"a removed link loses its memberships")
+		Expect(snapshot.links).To(BeEmpty())
+	})
+})

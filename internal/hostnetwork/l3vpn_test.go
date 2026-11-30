@@ -174,9 +174,9 @@ var _ = Describe("L3 VPN configuration", func() {
 		toDelete := params[1]
 
 		By("removing non configured L3VPNs")
-		err := RemoveNonConfiguredL3VPNs([]L3VPNParams{remaining})
+		err := removeNonConfiguredL3VPNs([]L3VPNParams{remaining})
 		Expect(err).NotTo(HaveOccurred())
-		err = RemoveNonConfiguredVRFsInNamespace(testNS, map[string]bool{remaining.VRF: true})
+		err = removeNonConfiguredVRFsInNamespace(testNS, map[string]bool{remaining.VRF: true})
 		Expect(err).NotTo(HaveOccurred())
 
 		By("checking remaining L3VPNs")
@@ -366,25 +366,25 @@ var _ = Describe("L3 VPN configuration", func() {
 		By("removing second configured L3VPN")
 		deletedL3vpnParams = l3vpnParams[1:2]
 		l3vpnParams = l3vpnParams[0:1]
-		Expect(RemoveNonConfiguredL3VPNs(l3vpnParams)).To(Succeed())
-		Expect(RemoveNonConfiguredVNIsInNamespace(testNS, ovsClient, allVNIParams())).To(Succeed())
-		Expect(RemoveNonConfiguredVRFsInNamespace(testNS, allVRFs())).To(Succeed())
+		Expect(removeNonConfiguredL3VPNs(l3vpnParams)).To(Succeed())
+		Expect(removeNonConfiguredVNIsInNamespace(testNS, ovsClient, allVNIParams())).To(Succeed())
+		Expect(removeNonConfiguredVRFsInNamespace(testNS, allVRFs())).To(Succeed())
 		validateAll()
 
 		By("removing configured L2VNI")
 		deletedL2vniParams = l2vniParams[0:1]
 		l2vniParams = []L2VNIParams{}
-		Expect(RemoveNonConfiguredL3VPNs(l3vpnParams)).To(Succeed())
-		Expect(RemoveNonConfiguredVNIsInNamespace(testNS, ovsClient, allVNIParams())).To(Succeed())
-		Expect(RemoveNonConfiguredVRFsInNamespace(testNS, allVRFs())).To(Succeed())
+		Expect(removeNonConfiguredL3VPNs(l3vpnParams)).To(Succeed())
+		Expect(removeNonConfiguredVNIsInNamespace(testNS, ovsClient, allVNIParams())).To(Succeed())
+		Expect(removeNonConfiguredVRFsInNamespace(testNS, allVRFs())).To(Succeed())
 		validateAll()
 
 		By("removing first configured L3VPN")
 		deletedL3vpnParams = append(deletedL3vpnParams, l3vpnParams[0])
 		l3vpnParams = []L3VPNParams{}
-		Expect(RemoveNonConfiguredL3VPNs(l3vpnParams)).To(Succeed())
-		Expect(RemoveNonConfiguredVNIsInNamespace(testNS, ovsClient, allVNIParams())).To(Succeed())
-		Expect(RemoveNonConfiguredVRFsInNamespace(testNS, allVRFs())).To(Succeed())
+		Expect(removeNonConfiguredL3VPNs(l3vpnParams)).To(Succeed())
+		Expect(removeNonConfiguredVNIsInNamespace(testNS, ovsClient, allVNIParams())).To(Succeed())
+		Expect(removeNonConfiguredVRFsInNamespace(testNS, allVRFs())).To(Succeed())
 		validateAll()
 	})
 
