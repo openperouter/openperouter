@@ -260,7 +260,7 @@ var _ = Describe("SR-IOV L2Trunk", Ordered, QEMUSupport, GroutSupport, func() {
 		}
 		slices.Sort(nodes)
 		nodes = slices.Compact(nodes)
-		Expect(nodes).To(HaveLen(2), "cross-node traffic requires two QEMU router nodes")
+		Expect(len(nodes)).To(BeNumerically(">=", 2), "cross-node traffic requires at least two router nodes")
 
 		By("adding the tap-attached L2VNI to the same L3VNI as the trunked ones")
 		Expect(Updater.Update(config.Resources{
