@@ -33,7 +33,8 @@ func HostBridgeName(vni int32) string {
 }
 
 // CreateL2VNIPods creates one macvlan NAD and one agnhost pod per entry on
-// its assigned node and returns the pods' executors keyed by pod name.
+// its assigned node and returns the pods' executors keyed by pod name. The
+// tenant gateway is the default route so replies also use the L2VNI.
 func CreateL2VNIPods(cs clientset.Interface, namespace string, pods []L2VNIPod) map[string]executor.Executor {
 	GinkgoHelper()
 	executors := map[string]executor.Executor{}
@@ -41,8 +42,12 @@ func CreateL2VNIPods(cs clientset.Interface, namespace string, pods []L2VNIPod) 
 		By(fmt.Sprintf("creating pod %s in VNI %d on %s", pod.Name, pod.VNI.Spec.VNI, pod.NodeName))
 		nad, err := k8s.CreateMacvlanNad(pod.Name, namespace, pod.NADMaster, pod.VNI.Spec.GatewayIPs)
 		Expect(err).To(Succeed())
+		gateways := make([]string, 0, len(pod.VNI.Spec.GatewayIPs))
+		for _, cidr := range pod.VNI.Spec.GatewayIPs {
+			gateways = append(gateways, AddressOnly(cidr))
+		}
 		created, err := k8s.CreateAgnhostPod(cs, pod.Name, namespace,
-			k8s.WithNad(nad.Name, namespace, []string{pod.IP}),
+			k8s.WithNad(nad.Name, namespace, []string{pod.IP}, gateways...),
 			k8s.OnNode(pod.NodeName),
 		)
 		Expect(err).To(Succeed())

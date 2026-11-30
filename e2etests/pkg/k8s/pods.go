@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -69,13 +70,18 @@ func CreateAgnhostPod(cs clientset.Interface, podName, namespace string, modifie
 	return res, nil
 }
 
-func WithNad(name, namespace string, ips []string) func(*corev1.Pod) {
+func WithNad(name, namespace string, ips []string, defaultGateways ...string) func(*corev1.Pod) {
 	GinkgoHelper()
 	networks := []nadclientv1.NetworkSelectionElement{{
 		Name:      name,
 		Namespace: namespace,
 		IPRequest: ips,
 	}}
+	for _, gateway := range defaultGateways {
+		address := net.ParseIP(gateway)
+		Expect(address).NotTo(BeNil(), "invalid default gateway %q", gateway)
+		networks[0].GatewayRequest = append(networks[0].GatewayRequest, address)
+	}
 	marshaledNetworks, err := json.Marshal(networks)
 	Expect(err).ToNot(HaveOccurred())
 	return func(p *corev1.Pod) {
