@@ -72,8 +72,7 @@ func (c *VNIConfigurator) setupHostVeth(ctx context.Context, vethNames VethNames
 			return fmt.Errorf("could not find vrf %s in the router namespace: %w", vrfName, err)
 		}
 
-		err = linkSetMaster(peVethLink, vrfLink)
-		if err != nil {
+		if _, err := linkSetMaster(peVethLink, vrfLink); err != nil {
 			return fmt.Errorf("failed to set vrf %s as master of pe veth %s: %w", vrfName, peVethLink.Attrs().Name, err)
 		}
 		// Note: since the ipv6 address is removed after attaching the veth to the vrf, this has to

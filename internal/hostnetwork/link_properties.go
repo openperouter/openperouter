@@ -251,19 +251,23 @@ func linkSetUp(l netlink.Link) error {
 	return netlink.LinkSetUp(l)
 }
 
-// linkSetMaster sets the master of a link only if it's not already set to the desired master.
-// This avoids unnecessary RTM_NEWLINK events that can cause FRR to flush neighbor entries.
-func linkSetMaster(link, master netlink.Link) error {
+// linkSetMaster sets the master of a link only if it's not already set to the
+// desired master, and reports whether it changed. This avoids unnecessary
+// RTM_NEWLINK events that can cause FRR to flush neighbor entries.
+func linkSetMaster(link, master netlink.Link) (bool, error) {
 	currentLink, err := netlink.LinkByIndex(link.Attrs().Index)
 	if err != nil {
-		return fmt.Errorf("linkSetMaster: failed to get link by index: %w", err)
+		return false, fmt.Errorf("linkSetMaster: failed to get link by index: %w", err)
 	}
 
 	if currentLink.Attrs().MasterIndex == master.Attrs().Index {
-		return nil
+		return false, nil
 	}
 
-	return netlink.LinkSetMaster(link, master)
+	if err := netlink.LinkSetMaster(link, master); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // moveInterfaceToNamespace takes the given interface and moves it from the given to the given namespace.

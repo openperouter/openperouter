@@ -397,40 +397,64 @@ func FindInterfacesInGroup(ns netns.NsHandle, groupID uint32) ([]string, error) 
 // This ensures that packets can traverse all underlay paths. Both the group
 // membership and the MTUs are read from a single link dump.
 func FindUnderlayMTU(ns netns.NsHandle) (int, error) {
-	cniIfaces, err := cniUnderlayInterfaceNames()
+	cniNames, err := cniUnderlayNames()
 	if err != nil {
-		return 0, fmt.Errorf("failed finding underlay interfaces to calculate MTU: %w", err)
-	}
-	cniNames := make(map[string]struct{}, len(cniIfaces))
-	for _, name := range cniIfaces {
-		cniNames[name] = struct{}{}
+		return 0, err
 	}
 
-	minMTU := 0
+	var minMTU int
 	err = netnamespace.In(ns, func() error {
 		links, err := netlink.LinkList()
 		if err != nil {
 			return fmt.Errorf("failed to list links: %w", err)
 		}
-		for _, l := range links {
-			attrs := l.Attrs()
-			if !isUnderlayLink(attrs, cniNames) {
-				continue
-			}
-			mtu := attrs.MTU
-			if minMTU == 0 || mtu < minMTU {
-				minMTU = mtu
-			}
-		}
-		if minMTU == 0 {
-			slog.Info("no underlay link found when finding MTU")
-		}
+		minMTU = minUnderlayMTU(links, cniNames)
 		return nil
 	})
 	if err != nil {
 		return 0, err
 	}
 	return minMTU, nil
+}
+
+// findUnderlayMTUIn returns the lowest MTU among the underlay interfaces in
+// links, so a caller that already enumerated the namespace does not list every
+// link again.
+func findUnderlayMTUIn(links []netlink.Link) (int, error) {
+	cniNames, err := cniUnderlayNames()
+	if err != nil {
+		return 0, err
+	}
+	return minUnderlayMTU(links, cniNames), nil
+}
+
+func cniUnderlayNames() (map[string]struct{}, error) {
+	cniIfaces, err := cniUnderlayInterfaceNames()
+	if err != nil {
+		return nil, fmt.Errorf("failed finding underlay interfaces to calculate MTU: %w", err)
+	}
+	cniNames := make(map[string]struct{}, len(cniIfaces))
+	for _, name := range cniIfaces {
+		cniNames[name] = struct{}{}
+	}
+	return cniNames, nil
+}
+
+func minUnderlayMTU(links []netlink.Link, cniNames map[string]struct{}) int {
+	minMTU := 0
+	for _, l := range links {
+		attrs := l.Attrs()
+		if !isUnderlayLink(attrs, cniNames) {
+			continue
+		}
+		if minMTU == 0 || attrs.MTU < minMTU {
+			minMTU = attrs.MTU
+		}
+	}
+	if minMTU == 0 {
+		slog.Info("no underlay link found when finding MTU")
+	}
+	return minMTU
 }
 
 // isUnderlayLink reports whether attrs describes an underlay interface: a
