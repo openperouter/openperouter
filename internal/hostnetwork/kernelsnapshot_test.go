@@ -80,5 +80,9 @@ func snapshotInTestNS() (*kernelSnapshot, error) {
 		return nil, err
 	}
 	defer func() { _ = ns.Close() }()
-	return snapshotNamespace(ns)
+	links, err := LinksInNamespace(ns)
+	if err != nil {
+		return nil, err
+	}
+	return snapshotWithLinks(ns, links)
 }

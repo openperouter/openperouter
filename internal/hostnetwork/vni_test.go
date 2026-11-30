@@ -72,12 +72,15 @@ var _ = Describe("L3 VNI configuration", func() {
 			Expect(inVLANEndpoint(testNS, vni, func(endpoint netlink.Link) error {
 				return netlink.LinkSetHardwareAddr(endpoint, net.HardwareAddr{2, 0, 0, 0, 0, 2})
 			})).To(Succeed())
-			Expect(cfg.SetupL3VNI(context.Background(), params)).To(Succeed())
+			// A configurator carries one reconcile's view of the namespace, so
+			// drift introduced from outside is seen by the next reconcile's
+			// configurator, not this one.
+			Expect(newConfiguratorForTest(ovsClient).SetupL3VNI(context.Background(), params)).To(Succeed())
 			Expect(l3VNISVIMAC(testNS, vni)).To(Equal(routerMAC))
 
 			By(fmt.Sprintf("recreating the router MAC of L3VNI %d", vni))
 			Expect(inVLANEndpoint(testNS, vni, netlink.LinkDel)).To(Succeed())
-			Expect(cfg.SetupL3VNI(context.Background(), params)).To(Succeed())
+			Expect(newConfiguratorForTest(ovsClient).SetupL3VNI(context.Background(), params)).To(Succeed())
 			Expect(l3VNISVIMAC(testNS, vni)).To(Equal(routerMAC))
 		}
 	})
@@ -1470,7 +1473,9 @@ func newConfiguratorForTest(ovsClient *OVSClient) *VNIConfigurator {
 	DeferCleanup(func() {
 		Expect(ns.Close()).To(Succeed())
 	})
-	cfg, err := NewVNIConfigurator(ns, ovsClient)
+	links, err := LinksInNamespace(ns)
+	Expect(err).NotTo(HaveOccurred())
+	cfg, err := NewVNIConfigurator(ns, ovsClient, links)
 	Expect(err).NotTo(HaveOccurred())
 	return cfg
 }

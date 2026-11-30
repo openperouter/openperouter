@@ -37,30 +37,36 @@ func newkernelSnapshot(links []netlink.Link, vlans map[int32][]*nl.BridgeVlanInf
 	return snapshot
 }
 
-// snapshotNamespace enumerates ns once and returns its links and bridge VLAN
-// memberships. It is the entry point for a reconcile pass; the returned
+// snapshotWithLinks returns the snapshot of ns, using links as the listing the
+// caller already took so a reconcile does not list them twice. It still reads
+// the bridge VLAN memberships, which no other pass produces. The returned
 // snapshot is not refreshed automatically.
-func snapshotNamespace(ns netns.NsHandle) (*kernelSnapshot, error) {
+func snapshotWithLinks(ns netns.NsHandle, links []netlink.Link) (*kernelSnapshot, error) {
 	handle, err := netlink.NewHandleAt(ns)
 	if err != nil {
 		return nil, fmt.Errorf("opening netlink handle for namespace: %w", err)
 	}
 	defer handle.Close()
-	return snapshotHandle(handle)
-}
-
-// snapshotHandle enumerates the links and bridge VLAN memberships visible
-// through handle.
-func snapshotHandle(handle *netlink.Handle) (*kernelSnapshot, error) {
-	links, err := handle.LinkList()
-	if err != nil {
-		return nil, fmt.Errorf("listing links: %w", err)
-	}
 	vlans, err := handle.BridgeVlanList()
 	if err != nil {
 		return nil, fmt.Errorf("listing bridge VLANs: %w", err)
 	}
 	return newkernelSnapshot(links, vlans), nil
+}
+
+// LinksInNamespace returns the links of ns through one netlink handle, for
+// callers that need a listing but not the indexed snapshot.
+func LinksInNamespace(ns netns.NsHandle) ([]netlink.Link, error) {
+	handle, err := netlink.NewHandleAt(ns)
+	if err != nil {
+		return nil, fmt.Errorf("opening netlink handle for namespace: %w", err)
+	}
+	defer handle.Close()
+	links, err := handle.LinkList()
+	if err != nil {
+		return nil, fmt.Errorf("listing links: %w", err)
+	}
+	return links, nil
 }
 
 // LinkByName returns the link with name as observed when the snapshot was
