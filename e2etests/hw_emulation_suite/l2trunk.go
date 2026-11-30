@@ -130,7 +130,8 @@ var _ = Describe("SR-IOV L2Trunk", Ordered, QEMUSupport, GroutSupport, func() {
 				Type:  v1alpha1.RoutingDomainTypeL3VNI,
 				L3VNI: &v1alpha1.L3VNIReference{Name: l3vniRed.Name},
 			},
-			GatewayIPs: []string{"10.130.0.1/24"},
+			// Keep the tenant subnet outside the cluster pod network.
+			GatewayIPs: []string{"10.140.0.1/24"},
 			HostMaster: &v1alpha1.HostMaster{
 				Type: v1alpha1.LinuxBridge,
 				LinuxBridge: &v1alpha1.LinuxBridgeConfig{
@@ -279,7 +280,7 @@ var _ = Describe("SR-IOV L2Trunk", Ordered, QEMUSupport, GroutSupport, func() {
 		// VFs. The trunk pod gets a fresh IP to avoid colliding with the pods
 		// left over by the previous spec.
 		pods := []workloads.L2VNIPod{
-			{Name: "tenant-c-tap", NodeName: nodes[0], VNI: l2vniC, IP: "10.130.0.10/24", NADMaster: workloads.HostBridgeName(l2vniC.Spec.VNI)},
+			{Name: "tenant-c-tap", NodeName: nodes[0], VNI: l2vniC, IP: "10.140.0.10/24", NADMaster: workloads.HostBridgeName(l2vniC.Spec.VNI)},
 			{Name: "tenant-a-trunk", NodeName: nodes[1], VNI: l2vniA, IP: "10.110.0.12/24", NADMaster: vlan33VF1},
 		}
 
