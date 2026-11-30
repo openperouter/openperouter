@@ -63,15 +63,22 @@ func RemoveAllL3VPNs() error {
 // RemoveNonConfiguredL3VPNs removes the host side of the veths of the
 // L3VPNs that are not configured anymore. The namespace side dies with it.
 func RemoveNonConfiguredL3VPNs(params []L3VPNParams) error {
+	hostLinks, err := netlink.LinkList()
+	if err != nil {
+		return fmt.Errorf("RemoveNonConfiguredL3VPNs: failed to list links: %w", err)
+	}
+	return RemoveNonConfiguredL3VPNsFromLinks(params, hostLinks)
+}
+
+// RemoveNonConfiguredL3VPNsFromLinks removes the host side of the veths of the
+// L3VPNs that are not configured anymore, using a listing the caller already
+// took, so one reconcile does not list the host links once per cleanup pass.
+func RemoveNonConfiguredL3VPNsFromLinks(params []L3VPNParams, hostLinks []netlink.Link) error {
 	rdAssignedNumbers := map[int32]bool{}
 	for _, p := range params {
 		rdAssignedNumbers[p.RDAssignedNumber] = true
 	}
 
-	hostLinks, err := netlink.LinkList()
-	if err != nil {
-		return fmt.Errorf("RemoveNonConfiguredL3VPNs: failed to list links: %w", err)
-	}
 	if err := errors.Join(removeHostSideVeths(hostLinks, HostSRv6Prefix, rdAssignedNumbers)...); err != nil {
 		return fmt.Errorf("RemoveNonConfiguredL3VPNs: failed to remove veths: %w", err)
 	}
