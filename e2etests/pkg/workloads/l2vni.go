@@ -46,7 +46,10 @@ func CreateL2VNIPods(cs clientset.Interface, namespace string, pods []L2VNIPod) 
 			k8s.OnNode(pod.NodeName),
 		)
 		Expect(err).To(Succeed())
-		executors[pod.Name] = executor.ForPod(created.Namespace, created.Name, "agnhost")
+		podExec := executor.ForPod(created.Namespace, created.Name, "agnhost")
+		output, err := podExec.Exec("ip", "route", "del", "default", "dev", "eth0")
+		Expect(err).To(Succeed(), "removing the primary default route from pod %s: %s", pod.Name, output)
+		executors[pod.Name] = podExec
 	}
 	return executors
 }
