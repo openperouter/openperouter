@@ -101,6 +101,7 @@ type VNIConfigurator struct {
 	ovsClient       *OVSClient
 	underlayMTU     int
 	vtepDeviceIndex int
+	snapshot        *kernelSnapshot
 }
 
 type HostMaster struct {
@@ -129,12 +130,20 @@ func (e NotRouterInterfaceError) Error() string {
 // ownership of both and must keep them open for as long as the configurator is
 // in use.
 func NewVNIConfigurator(ns netns.NsHandle, ovsClient *OVSClient) (*VNIConfigurator, error) {
-	underlayMTU, err := FindUnderlayMTU(ns)
+	// One snapshot serves every VNI of the reconcile: the VNIs own disjoint
+	// devices, and each step records what it creates or deletes, so sharing it
+	// cannot make one VNI observe another's device.
+	snapshot, err := snapshotNamespace(ns)
+	if err != nil {
+		return nil, fmt.Errorf("could not read the router namespace state: %w", err)
+	}
+
+	underlayMTU, err := findUnderlayMTUIn(snapshot)
 	if err != nil {
 		return nil, fmt.Errorf("could not find underlay MTU: %w", err)
 	}
 
-	vtepDeviceIndex, err := tunnelEndpointIndexIn(ns)
+	vtepDeviceIndex, err := tunnelEndpointIndex(snapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -143,6 +152,7 @@ func NewVNIConfigurator(ns netns.NsHandle, ovsClient *OVSClient) (*VNIConfigurat
 		ovsClient:       ovsClient,
 		underlayMTU:     underlayMTU,
 		vtepDeviceIndex: vtepDeviceIndex,
+		snapshot:        snapshot,
 	}, nil
 }
 
@@ -271,10 +281,17 @@ func (c *VNIConfigurator) setupL2VNIRouterSide(params L2VNIParams, vethName stri
 		return fmt.Errorf("failed to set MTU on pe veth %s: %w", vethName, err)
 	}
 
-	if err := linkSetMaster(peVeth, bridge); err != nil {
+	masterChanged, err := linkSetMaster(peVeth, bridge)
+	if err != nil {
 		return fmt.Errorf("failed to set bridge %s as master of pe veth %s: %w", bridge.Name, peVeth.Attrs().Name, err)
 	}
-	if err := ensurePortVlans(peVeth, newAccessPort(internalVLANID)); err != nil {
+	// A port's VLAN memberships belong to its master, so the kernel drops them
+	// when the master changes. Forget the snapshot's stale view so the access
+	// VLAN below is applied on the switching bridge.
+	if masterChanged {
+		c.snapshot.ForgetVLANs(peVeth)
+	}
+	if err := ensurePortVlans(c.snapshot, peVeth, newAccessPort()); err != nil {
 		return fmt.Errorf("failed to configure access VLAN on pe veth %s: %w", peVeth.Attrs().Name, err)
 	}
 
@@ -369,7 +386,7 @@ func SetupHostMaster(ctx context.Context, ovsClient *OVSClient, params L2VNIPara
 		if err != nil {
 			return fmt.Errorf("SetupL2VNI: failed to get host master for VRF %s: %w", params.VRF, err)
 		}
-		if err := linkSetMaster(hostVeth, master); err != nil {
+		if _, err := linkSetMaster(hostVeth, master); err != nil {
 			return fmt.Errorf("failed to set host master %s as master of host veth %s: %w", master.Attrs().Name, hostVeth.Attrs().Name, err)
 		}
 	default:
@@ -392,17 +409,22 @@ func (c *VNIConfigurator) setupVNI(ctx context.Context, params VNIParams,
 	var endpoint netlink.Link
 	err := netnamespace.In(c.ns, func() error {
 		var err error
-		bridge, err = ensureSwitchingBridge(switchingBridgeName(params.VNI))
+		bridge, err = ensureSwitchingBridge(c.snapshot, switchingBridgeName(params.VNI))
 		if err != nil {
 			return err
 		}
-		if err := ensurePortVlans(bridge, newTrunk([]uint16{internalVLANID}), withBridgeInterface()); err != nil {
+		if err := ensurePortVlans(
+			c.snapshot,
+			bridge,
+			newTrunk([]uint16{internalVLANID}),
+			withBridgeInterface(),
+		); err != nil {
 			return err
 		}
 		if params.VXLanPort == nil {
 			return errors.New("failed to parse VXLAN information, VXLAN port is nil")
 		}
-		svd, err := ensureSVD(svdParams{
+		svd, protinfo, err := ensureSVD(c.snapshot, svdParams{
 			Name:            vxLanNameFromVNI(params.VNI),
 			Bridge:          bridge,
 			VTEPIP:          params.VTEPIP,
@@ -413,10 +435,10 @@ func (c *VNIConfigurator) setupVNI(ctx context.Context, params VNIParams,
 		if err != nil {
 			return err
 		}
-		if err := ensureVlanToVNI(svd, uint32(params.VNI)); err != nil {
+		if err := ensureVlanToVNI(c.snapshot, svd, protinfo, uint32(params.VNI)); err != nil {
 			return err
 		}
-		endpoint, err = ensureVLANEndpoint(BridgeName(params.VNI), bridge, internalVLANID, endpointOptions...)
+		endpoint, err = ensureVLANEndpoint(c.snapshot, BridgeName(params.VNI), bridge, internalVLANID, endpointOptions...)
 		return err
 	})
 	if err != nil {
@@ -441,7 +463,7 @@ func enslaveEndpointToVRF(endpoint netlink.Link, vrfName string) error {
 	if err != nil {
 		return fmt.Errorf("could not find VRF %s for VLAN endpoint %s: %w", vrfName, endpoint.Attrs().Name, err)
 	}
-	if err := linkSetMaster(endpoint, vrf); err != nil {
+	if _, err := linkSetMaster(endpoint, vrf); err != nil {
 		return fmt.Errorf("failed to set VRF %s as master of VLAN endpoint %s: %w", vrfName, endpoint.Attrs().Name, err)
 	}
 	return nil
@@ -768,18 +790,11 @@ func hostMaster(vni int32, m HostMaster) (netlink.Link, error) {
 	return bridge, nil
 }
 
-// tunnelEndpointIndexIn returns the index of the VTEP source device in ns.
-func tunnelEndpointIndexIn(ns netns.NsHandle) (int, error) {
-	var index int
-	if err := netnamespace.In(ns, func() error {
-		tunnelEndpoint, err := netlink.LinkByName(TunnelLoopback)
-		if err != nil {
-			return fmt.Errorf("failed looking for vtep interface %s: %w", TunnelLoopback, err)
-		}
-		index = tunnelEndpoint.Attrs().Index
-		return nil
-	}); err != nil {
-		return 0, err
+// tunnelEndpointIndex returns the index of the VTEP source device in snapshot.
+func tunnelEndpointIndex(snapshot *kernelSnapshot) (int, error) {
+	tunnelEndpoint, found := snapshot.LinkByName(TunnelLoopback)
+	if !found {
+		return 0, fmt.Errorf("failed looking for vtep interface %s", TunnelLoopback)
 	}
-	return index, nil
+	return tunnelEndpoint.Attrs().Index, nil
 }

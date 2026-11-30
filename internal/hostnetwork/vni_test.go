@@ -84,12 +84,16 @@ var _ = Describe("L3 VNI configuration", func() {
 
 	It("should apply the endpoint options before bringing the SVI up", func() {
 		Expect(netnamespace.In(testNS, func() error {
-			bridge, err := ensureSwitchingBridge(switchingBridgeName(100))
+			snapshot, err := snapshotInTestNS()
+			if err != nil {
+				return err
+			}
+			bridge, err := ensureSwitchingBridge(snapshot, switchingBridgeName(100))
 			if err != nil {
 				return err
 			}
 			mac := net.HardwareAddr{2, 0, 0, 0, 0, 1}
-			endpoint, err := ensureVLANEndpoint(BridgeName(100), bridge, internalVLANID, func(link netlink.Link) error {
+			endpoint, err := ensureVLANEndpoint(snapshot, BridgeName(100), bridge, internalVLANID, func(link netlink.Link) error {
 				actual, err := netlink.LinkByName(link.Attrs().Name)
 				if err != nil {
 					return err
@@ -932,7 +936,8 @@ var _ = Describe("L2 VNI configuration", func() {
 			if err != nil {
 				return err
 			}
-			return linkSetMaster(current, vrf)
+			_, err = linkSetMaster(current, vrf)
+			return err
 		})).To(Succeed())
 
 		cfg := newConfiguratorForTest(ovsClient)
@@ -941,6 +946,48 @@ var _ = Describe("L2 VNI configuration", func() {
 		Eventually(func(g Gomega) {
 			g.Expect(netnamespace.In(testNS, func() error {
 				validateL2VNI(g, params)
+				return nil
+			})).To(Succeed())
+		}, 30*time.Second, 1*time.Second).Should(Succeed())
+	})
+
+	It("restores the pe veth access VLAN after moving it off a legacy gateway bridge", func() {
+		params := L2VNIParams{
+			VNIParams: VNIParams{
+				VRF:       "testred",
+				TargetNS:  testNSPath(),
+				VTEPIP:    "192.170.0.9/32",
+				VNI:       100,
+				VXLanPort: new(int32(4789)),
+			},
+		}
+		createVRFInNamespace(testNS, params.VRF)
+		vethNames := vethNamesFromVNI(params.VNI)
+
+		By("pre-creating a legacy gateway bridge with the pe veth enslaved")
+		Expect(createLegacyPeVethInTestNS(testNS, params.VNI, vethNames)).To(Succeed())
+
+		cfg := newConfiguratorForTest(ovsClient)
+		Expect(cfg.SetupL2VNI(context.Background(), params)).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			g.Expect(netnamespace.In(testNS, func() error {
+				peVeth, err := netlink.LinkByName(vethNames.NamespaceSide)
+				if err != nil {
+					return err
+				}
+				bridge, err := netlink.LinkByName(switchingBridgeName(params.VNI))
+				if err != nil {
+					return err
+				}
+				g.Expect(peVeth.Attrs().MasterIndex).To(Equal(bridge.Attrs().Index),
+					"pe veth must be enslaved to the switching bridge")
+				snapshot, err := snapshotInTestNS()
+				if err != nil {
+					return err
+				}
+				g.Expect(snapshot.VLANs(peVeth)).To(ConsistOf(
+					vlanMembership{VID: internalVLANID, PVID: true, Untagged: true}))
 				return nil
 			})).To(Succeed())
 		}, 30*time.Second, 1*time.Second).Should(Succeed())
@@ -1442,6 +1489,49 @@ func createVRFInNamespace(ns netns.NsHandle, name string) {
 		return setupVRF(name)
 	})
 	Expect(err).NotTo(HaveOccurred(), "failed to create VRF %s", name)
+}
+
+// createLegacyPeVethInTestNS creates a veth pair with the host leg in the
+// current namespace and the pe leg enslaved to a legacy br-pe-<vni> bridge in
+// ns, reproducing the pre-VLAN-aware gateway layout.
+func createLegacyPeVethInTestNS(ns netns.NsHandle, vni int32, vethNames VethNames) error {
+	if err := netlink.LinkAdd(&netlink.Veth{
+		LinkAttrs: netlink.LinkAttrs{Name: vethNames.HostSide},
+		PeerName:  vethNames.NamespaceSide,
+	}); err != nil {
+		return err
+	}
+	hostLeg, err := netlink.LinkByName(vethNames.HostSide)
+	if err != nil {
+		return err
+	}
+	hostVeth, ok := hostLeg.(*netlink.Veth)
+	if !ok {
+		return fmt.Errorf("link %s is not a veth", vethNames.HostSide)
+	}
+	peerIndex, err := netlink.VethPeerIndex(hostVeth)
+	if err != nil {
+		return err
+	}
+	peer, err := netlink.LinkByIndex(peerIndex)
+	if err != nil {
+		return err
+	}
+	if err := netlink.LinkSetNsFd(peer, int(ns)); err != nil {
+		return err
+	}
+	return netnamespace.In(ns, func() error {
+		legacy := &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Name: BridgeName(vni)}}
+		if err := netlink.LinkAdd(legacy); err != nil {
+			return err
+		}
+		peVeth, err := netlink.LinkByName(vethNames.NamespaceSide)
+		if err != nil {
+			return err
+		}
+		_, err = linkSetMaster(peVeth, legacy)
+		return err
+	})
 }
 
 func l3VNISVIMAC(ns netns.NsHandle, vni int32) (net.HardwareAddr, error) {
