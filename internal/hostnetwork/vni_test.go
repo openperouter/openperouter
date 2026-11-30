@@ -84,12 +84,16 @@ var _ = Describe("L3 VNI configuration", func() {
 
 	It("should apply the endpoint options before bringing the SVI up", func() {
 		Expect(netnamespace.In(testNS, func() error {
-			bridge, err := ensureSwitchingBridge(switchingBridgeName(100))
+			snapshot, err := snapshotInTestNS()
+			if err != nil {
+				return err
+			}
+			bridge, err := ensureSwitchingBridge(snapshot, switchingBridgeName(100))
 			if err != nil {
 				return err
 			}
 			mac := net.HardwareAddr{2, 0, 0, 0, 0, 1}
-			endpoint, err := ensureVLANEndpoint(BridgeName(100), bridge, internalVLANID, func(link netlink.Link) error {
+			endpoint, err := ensureVLANEndpoint(snapshot, BridgeName(100), bridge, internalVLANID, func(link netlink.Link) error {
 				actual, err := netlink.LinkByName(link.Attrs().Name)
 				if err != nil {
 					return err
@@ -1070,9 +1074,9 @@ func validateL2VNI(g Gomega, params L2VNIParams) {
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(hasIP).To(BeTrue(), "endpoint does not have ip", ip)
 	}
-	expectedLinkLocal, err := GatewayLinkLocal(params.VTEPIP)
+	expectedLinkLocal, err := gatewayLinkLocal(params.VTEPIP)
 	g.Expect(err).NotTo(HaveOccurred())
-	linkLocals, err := AddressesForInterface(endpointLink.Attrs().Name, OnlyLinkLocal())
+	linkLocals, err := AddressesForInterface(endpointLink.Attrs().Name, onlyLinkLocal())
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(linkLocals).To(HaveLen(1), "endpoint must have exactly one link-local address")
 	g.Expect(linkLocals[0].IPNet.String()).To(Equal(expectedLinkLocal))
@@ -1168,7 +1172,7 @@ func validateSVD(g Gomega, params VNIParams, switchingBridge *netlink.Bridge) *n
 func validateVlanMembership(g Gomega, link netlink.Link, desired []vlanMembership) {
 	all, err := netlink.BridgeVlanList()
 	g.Expect(err).NotTo(HaveOccurred())
-	observed := expandVlanMemberships(all[int32(link.Attrs().Index)])
+	observed := vlanMembershipsForNetlink(all[int32(link.Attrs().Index)])
 	for _, want := range desired {
 		got, found := indexOfMembership(observed, want.VID)
 		g.Expect(found).To(BeTrue(), "VLAN %d missing on %s: %v", want.VID, link.Attrs().Name, observed)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/openperouter/openperouter/internal/cniinvoker"
 	"github.com/openperouter/openperouter/internal/netnamespace"
@@ -401,30 +402,14 @@ func FindUnderlayMTU(ns netns.NsHandle) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed finding underlay interfaces to calculate MTU: %w", err)
 	}
-	cniNames := make(map[string]struct{}, len(cniIfaces))
-	for _, name := range cniIfaces {
-		cniNames[name] = struct{}{}
-	}
 
-	minMTU := 0
+	var minMTU int
 	err = netnamespace.In(ns, func() error {
 		links, err := netlink.LinkList()
 		if err != nil {
 			return fmt.Errorf("failed to list links: %w", err)
 		}
-		for _, l := range links {
-			attrs := l.Attrs()
-			if !isUnderlayLink(attrs, cniNames) {
-				continue
-			}
-			mtu := attrs.MTU
-			if minMTU == 0 || mtu < minMTU {
-				minMTU = mtu
-			}
-		}
-		if minMTU == 0 {
-			slog.Info("no underlay link found when finding MTU")
-		}
+		minMTU = minUnderlayMTU(links, cniIfaces)
 		return nil
 	})
 	if err != nil {
@@ -433,14 +418,30 @@ func FindUnderlayMTU(ns netns.NsHandle) (int, error) {
 	return minMTU, nil
 }
 
+func minUnderlayMTU(links []netlink.Link, cniIfaces []string) int {
+	minMTU := 0
+	for _, l := range links {
+		attrs := l.Attrs()
+		if !isUnderlayLink(attrs, cniIfaces) {
+			continue
+		}
+		if minMTU == 0 || attrs.MTU < minMTU {
+			minMTU = attrs.MTU
+		}
+	}
+	if minMTU == 0 {
+		slog.Info("no underlay link found when finding MTU")
+	}
+	return minMTU
+}
+
 // isUnderlayLink reports whether attrs describes an underlay interface: a
 // device in the underlay group or one provisioned by the CNI plugin.
-func isUnderlayLink(attrs *netlink.LinkAttrs, cniNames map[string]struct{}) bool {
+func isUnderlayLink(attrs *netlink.LinkAttrs, cniIfaces []string) bool {
 	if attrs.Group == UnderlayGroupID {
 		return true
 	}
-	_, ok := cniNames[attrs.Name]
-	return ok
+	return slices.Contains(cniIfaces, attrs.Name)
 }
 
 func ensureDummyInterface(name string) (netlink.Link, error) {
