@@ -36,7 +36,7 @@ func TestVniFromSwitchingBridgeName(t *testing.T) {
 }
 
 func TestPortMemberships(t *testing.T) {
-	require.Equal(t, []vlanMembership{{VID: 1, PVID: true, Untagged: true}}, newAccessPort(1))
+	require.Equal(t, []vlanMembership{{VID: 1, PVID: true, Untagged: true}}, newAccessPort())
 	require.Equal(t, []vlanMembership{{VID: 100}, {VID: 200}}, newTrunk([]uint16{100, 200}))
 	require.Empty(t, newTrunk(nil))
 }
@@ -89,7 +89,11 @@ var _ = Describe("VLAN-aware primitives", func() {
 		var bridge *netlink.Bridge
 		var port netlink.Link
 		Expect(netnamespace.In(ns, func() error {
-			b, err := ensureSwitchingBridge("vltestbr")
+			snapshot, err := snapshotInTestNS()
+			if err != nil {
+				return err
+			}
+			b, err := ensureSwitchingBridge(snapshot, "vltestbr")
 			if err != nil {
 				return err
 			}
@@ -106,7 +110,8 @@ var _ = Describe("VLAN-aware primitives", func() {
 				return err
 			}
 			port = p
-			return linkSetMaster(port, bridge)
+			err = linkSetMaster(port, bridge)
+			return err
 		})).To(Succeed())
 		return bridge, port
 	}
@@ -114,11 +119,25 @@ var _ = Describe("VLAN-aware primitives", func() {
 	memberships := func(link netlink.Link) []vlanMembership {
 		var got []vlanMembership
 		Expect(netnamespace.In(ns, func() error {
-			var err error
-			got, err = portVlanMemberships(link)
-			return err
+			snapshot, err := snapshotInTestNS()
+			if err != nil {
+				return err
+			}
+			got = snapshot.vlansByIndex[link.Attrs().Index]
+			return nil
 		})).To(Succeed())
 		return got
+	}
+
+	// ensurePortVlansInTestNS converges link against the test namespace's
+	// current state. It must run in the test namespace.
+	ensurePortVlansInTestNS := func(link netlink.Link, desired []vlanMembership,
+		bridgeInterface bool) error {
+		snapshot, err := snapshotInTestNS()
+		if err != nil {
+			return err
+		}
+		return snapshot.ensurePortVlans(link, desired, bridgeInterface)
 	}
 
 	It("converges a trunk port to the exact tag set", func() {
@@ -129,7 +148,7 @@ var _ = Describe("VLAN-aware primitives", func() {
 			if err := netlink.BridgeVlanAdd(port, 1, true, true, false, false); err != nil {
 				return err
 			}
-			return ensurePortVlans(port, newTrunk([]uint16{100, 200}), false /* bridgeInterface */)
+			return ensurePortVlansInTestNS(port, newTrunk([]uint16{100, 200}), false /* bridgeInterface */)
 		})).To(Succeed())
 
 		Expect(memberships(port)).To(ConsistOf(
@@ -144,7 +163,25 @@ var _ = Describe("VLAN-aware primitives", func() {
 			if err := netlink.BridgeVlanAdd(port, 50, false, false, false, false); err != nil {
 				return err
 			}
-			return ensurePortVlans(port, newAccessPort(1), false /* bridgeInterface */)
+			return ensurePortVlansInTestNS(port, newAccessPort(), false /* bridgeInterface */)
+		})).To(Succeed())
+
+		Expect(memberships(port)).To(ConsistOf(
+			vlanMembership{VID: 1, PVID: true, Untagged: true},
+		))
+	})
+
+	It("removes several stray tagged members in one pass", func() {
+		_, port := portForVLANs()
+		Expect(netnamespace.In(ns, func() error {
+			// Deletions compact the port's VLAN table while it is being
+			// iterated; every stray VID must still be removed.
+			for _, vid := range []uint16{50, 60, 70} {
+				if err := netlink.BridgeVlanAdd(port, vid, false, false, false, false); err != nil {
+					return err
+				}
+			}
+			return ensurePortVlansInTestNS(port, newAccessPort(), false /* bridgeInterface */)
 		})).To(Succeed())
 
 		Expect(memberships(port)).To(ConsistOf(
@@ -158,7 +195,7 @@ var _ = Describe("VLAN-aware primitives", func() {
 			if err := netlink.BridgeVlanAdd(bridge, 1, true, true, true, false); err != nil {
 				return err
 			}
-			return ensurePortVlans(bridge, newTrunk([]uint16{100}), true /* bridgeInterface */)
+			return ensurePortVlansInTestNS(bridge, newTrunk([]uint16{100}), true /* bridgeInterface */)
 		})).To(Succeed())
 
 		Expect(memberships(bridge)).To(ConsistOf(vlanMembership{VID: 100}))
@@ -188,6 +225,119 @@ var _ = Describe("VLAN-aware primitives", func() {
 		Expect(memberships(port)).To(ConsistOf(wantPort))
 		Expect(memberships(bridge)).To(ConsistOf(wantBridge))
 	})
+
+	It("refreshes cached VLANs after clearing the default PVID", func() {
+		var bridge *netlink.Bridge
+		var port netlink.Link
+		var snapshot *kernelSnapshot
+		Expect(netnamespace.In(ns, func() error {
+			toCreate := &netlink.Bridge{
+				LinkAttrs:       netlink.LinkAttrs{Name: "vltestbr"},
+				VlanFiltering:   new(true),
+				VlanDefaultPVID: new(uint16(1)),
+			}
+			if err := netlink.LinkAdd(toCreate); err != nil {
+				return err
+			}
+			current, err := netlink.LinkByName("vltestbr")
+			if err != nil {
+				return err
+			}
+			bridge = current.(*netlink.Bridge)
+
+			veth := &netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: "vltestA"}, PeerName: "vltestB"}
+			if err := netlink.LinkAdd(veth); err != nil {
+				return err
+			}
+			port, err = netlink.LinkByName("vltestA")
+			if err != nil {
+				return err
+			}
+			if err := linkSetMaster(port, bridge); err != nil {
+				return err
+			}
+			if err := netlink.BridgeVlanAdd(port, 100, false, false, false, false); err != nil {
+				return err
+			}
+
+			snapshot, err = snapshotInTestNS()
+			if err != nil {
+				return err
+			}
+			Expect(snapshot.vlansByIndex[bridge.Attrs().Index]).To(ConsistOf(vlanMembership{VID: 1, PVID: true, Untagged: true}))
+			Expect(snapshot.vlansByIndex[port.Attrs().Index]).To(ConsistOf(
+				vlanMembership{VID: 1, PVID: true, Untagged: true},
+				vlanMembership{VID: 100}))
+
+			refreshed, err := ensureSwitchingBridge(snapshot, "vltestbr")
+			if err != nil {
+				return err
+			}
+			bridge = refreshed
+			return nil
+		})).To(Succeed())
+
+		Expect(snapshot.vlansByIndex[bridge.Attrs().Index]).To(BeEmpty(), "the implicit VLAN 1 is gone")
+		Expect(snapshot.vlansByIndex[port.Attrs().Index]).To(ConsistOf(vlanMembership{VID: 100}),
+			"tagged VLANs survive the refresh")
+
+		Expect(netnamespace.In(ns, func() error {
+			return snapshot.ensurePortVlans(port, newAccessPort(), false /* bridgeInterface */)
+		})).To(Succeed())
+		Expect(memberships(port)).To(ConsistOf(
+			vlanMembership{VID: internalVLANID, PVID: true, Untagged: true}))
+	})
+
+	It("re-reads a port's VLANs when its master changes", func() {
+		var port netlink.Link
+		var bridgeB *netlink.Bridge
+		var snapshot *kernelSnapshot
+		Expect(netnamespace.In(ns, func() error {
+			var err error
+			veth := &netlink.Veth{
+				LinkAttrs: netlink.LinkAttrs{Name: "vltestA"},
+				PeerName:  "vltestB",
+			}
+			if err := netlink.LinkAdd(veth); err != nil {
+				return err
+			}
+			snapshot, err = snapshotInTestNS()
+			if err != nil {
+				return err
+			}
+			bridgeA, err := ensureSwitchingBridge(snapshot, "vltestbr")
+			if err != nil {
+				return err
+			}
+			bridgeB, err = ensureSwitchingBridge(snapshot, "vltestbr2")
+			if err != nil {
+				return err
+			}
+			port, err = netlink.LinkByName("vltestA")
+			if err != nil {
+				return err
+			}
+			if err := linkSetMaster(port, bridgeA); err != nil {
+				return err
+			}
+			return netlink.BridgeVlanAdd(port, 100, false, false, false, false)
+		})).To(Succeed())
+
+		Expect(netnamespace.In(ns, func() error {
+			return enslaveAndRefreshVLANs(snapshot, port, bridgeB)
+		})).To(Succeed())
+
+		// The snapshot must reflect what the kernel holds after the move,
+		// whatever that is, instead of the pre-change view.
+		Expect(snapshot.linksByIndex[port.Attrs().Index].Attrs().MasterIndex).To(Equal(bridgeB.Attrs().Index))
+		Expect(snapshot.vlansByIndex[port.Attrs().Index]).To(ConsistOf(memberships(port)))
+
+		Expect(netnamespace.In(ns, func() error {
+			return snapshot.ensurePortVlans(port, newAccessPort(), false /* bridgeInterface */)
+		})).To(Succeed())
+		Expect(memberships(port)).To(ConsistOf(
+			vlanMembership{VID: internalVLANID, PVID: true, Untagged: true}))
+	})
 })
 
 var _ = Describe("VLAN-aware VXLAN and endpoint primitives", func() {
@@ -207,18 +357,22 @@ var _ = Describe("VLAN-aware VXLAN and endpoint primitives", func() {
 
 	It("maps the internal VLAN to the VNI and removes the mapping", func() {
 		Expect(netnamespace.In(ns, func() error {
-			bridge, err := ensureSwitchingBridge("svdtestbr")
+			snapshot, err := snapshotInTestNS()
 			if err != nil {
 				return err
 			}
-			vtepDev, err := vtepDeviceInTestNS("192.0.2.1/32")
+			bridge, err := ensureSwitchingBridge(snapshot, "svdtestbr")
 			if err != nil {
 				return err
 			}
-			svd, err := ensureSVD(svdParams{
+			vtepDev, err := vtepDeviceInTestNS()
+			if err != nil {
+				return err
+			}
+			svd, err := ensureSVD(snapshot, svdParams{
 				Name:            "vni100",
 				Bridge:          bridge,
-				VTEPIP:          "192.0.2.1/32",
+				VTEPIP:          testVTEPIP,
 				Port:            4789,
 				HardwareAddr:    bridge.HardwareAddr,
 				VtepDeviceIndex: vtepDev.Attrs().Index,
@@ -237,7 +391,7 @@ var _ = Describe("VLAN-aware VXLAN and endpoint primitives", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(protinfo.VlanTunnel).To(BeTrue(), "SVD must enable VLAN tunnel mode")
 
-			Expect(ensureVlanToVNI(svd, 100)).To(Succeed())
+			Expect(ensureVlanToVNI(snapshot, svd, 100)).To(Succeed())
 			mappings, err := vxlanTunnelMappings(svd.Index)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(mappings).To(ContainElement(nl.TunnelInfo{Vid: internalVLANID, TunId: 100}))
@@ -256,9 +410,129 @@ var _ = Describe("VLAN-aware VXLAN and endpoint primitives", func() {
 		})).To(Succeed())
 	})
 
+	It("removes a VNI filter entry left behind by an interrupted remap", func() {
+		Expect(netnamespace.In(ns, func() error {
+			snapshot, err := snapshotInTestNS()
+			if err != nil {
+				return err
+			}
+			bridge, err := ensureSwitchingBridge(snapshot, "remapbr")
+			if err != nil {
+				return err
+			}
+			vtepDev, err := vtepDeviceInTestNS()
+			if err != nil {
+				return err
+			}
+			svd, err := ensureSVD(snapshot, svdParams{
+				Name:            "vniremap",
+				Bridge:          bridge,
+				VTEPIP:          testVTEPIP,
+				Port:            4789,
+				HardwareAddr:    bridge.HardwareAddr,
+				VtepDeviceIndex: vtepDev.Attrs().Index,
+			})
+			if err != nil {
+				return err
+			}
+			// An interrupted remap can leave a VNI filter entry with no VLAN
+			// tunnel mapping behind.
+			Expect(applyVniFilter(unix.RTM_NEWTUNNEL, svd.Index, 100)).To(Succeed())
+			Expect(vniFilterEntries(svd.Index)).To(ConsistOf(vniFilterRange{Start: 100, End: 100}),
+				"the stale filter entry must exist without a mapping")
+
+			Expect(ensureVlanToVNI(snapshot, svd, 200)).To(Succeed())
+
+			Expect(vxlanTunnelMappings(svd.Index)).To(ConsistOf(nl.TunnelInfo{Vid: internalVLANID, TunId: 200}))
+			Expect(vniFilterEntries(svd.Index)).To(ConsistOf(vniFilterRange{Start: 200, End: 200}),
+				"the reconcile must drop the stale entry and install the new one")
+			return nil
+		})).To(Succeed())
+	})
+
+	It("removes the filter entry left by a removal that already deleted the mapping", func() {
+		Expect(netnamespace.In(ns, func() error {
+			snapshot, err := snapshotInTestNS()
+			if err != nil {
+				return err
+			}
+			bridge, err := ensureSwitchingBridge(snapshot, "retrybr")
+			if err != nil {
+				return err
+			}
+			vtepDev, err := vtepDeviceInTestNS()
+			if err != nil {
+				return err
+			}
+			svd, err := ensureSVD(snapshot, svdParams{
+				Name:            "vniretry",
+				Bridge:          bridge,
+				VTEPIP:          testVTEPIP,
+				Port:            4789,
+				HardwareAddr:    bridge.HardwareAddr,
+				VtepDeviceIndex: vtepDev.Attrs().Index,
+			})
+			if err != nil {
+				return err
+			}
+			// A removal that deleted the mapping and failed before reconciling
+			// the filter table leaves the entry behind without a mapping.
+			Expect(applyVniFilter(unix.RTM_NEWTUNNEL, svd.Index, 100)).To(Succeed())
+			Expect(vniFilterEntries(svd.Index)).To(ConsistOf(vniFilterRange{Start: 100, End: 100}))
+
+			Expect(removeVlanToVNI(svd, 100)).To(Succeed())
+
+			Expect(vniFilterEntries(svd.Index)).To(BeEmpty(),
+				"retrying the removal must drop the stale filter entry")
+			return nil
+		})).To(Succeed())
+	})
+
+	It("keeps the filter entry while another mapping uses the VNI", func() {
+		Expect(netnamespace.In(ns, func() error {
+			snapshot, err := snapshotInTestNS()
+			if err != nil {
+				return err
+			}
+			bridge, err := ensureSwitchingBridge(snapshot, "sharedbr")
+			if err != nil {
+				return err
+			}
+			vtepDev, err := vtepDeviceInTestNS()
+			if err != nil {
+				return err
+			}
+			svd, err := ensureSVD(snapshot, svdParams{
+				Name:            "vnishared",
+				Bridge:          bridge,
+				VTEPIP:          testVTEPIP,
+				Port:            4789,
+				HardwareAddr:    bridge.HardwareAddr,
+				VtepDeviceIndex: vtepDev.Attrs().Index,
+			})
+			if err != nil {
+				return err
+			}
+			Expect(ensureVlanToVNI(snapshot, svd, 100)).To(Succeed())
+			Expect(snapshot.ensurePortVlans(svd, []vlanMembership{{VID: 2}}, false /* bridgeInterface */)).To(Succeed())
+			Expect(netlink.BridgeVlanAddTunnelInfo(svd, 2, 100, false, false)).To(Succeed())
+
+			Expect(removeVlanToVNI(svd, 100)).To(Succeed())
+
+			Expect(vxlanTunnelMappings(svd.Index)).To(ConsistOf(nl.TunnelInfo{Vid: 2, TunId: 100}))
+			Expect(vniFilterEntries(svd.Index)).To(ConsistOf(vniFilterRange{Start: 100, End: 100}),
+				"another mapping still uses the VNI, so its filter must stay")
+			return nil
+		})).To(Succeed())
+	})
+
 	It("turns a pre-existing bridge into a VLAN endpoint and removes it", func() {
 		Expect(netnamespace.In(ns, func() error {
-			bridge, err := ensureSwitchingBridge("endptestbr")
+			snapshot, err := snapshotInTestNS()
+			if err != nil {
+				return err
+			}
+			bridge, err := ensureSwitchingBridge(snapshot, "endptestbr")
 			if err != nil {
 				return err
 			}
@@ -267,7 +541,11 @@ var _ = Describe("VLAN-aware VXLAN and endpoint primitives", func() {
 				return err
 			}
 
-			endpoint, err := ensureVLANEndpoint(name, bridge, internalVLANID)
+			snapshot, err = snapshotInTestNS()
+			if err != nil {
+				return err
+			}
+			endpoint, err := ensureVLANEndpoint(snapshot, name, bridge, internalVLANID)
 			if err != nil {
 				return err
 			}
@@ -288,7 +566,11 @@ var _ = Describe("VLAN-aware VXLAN and endpoint primitives", func() {
 
 	It("installs and removes the local gateway FDB entry", func() {
 		Expect(netnamespace.In(ns, func() error {
-			bridge, err := ensureSwitchingBridge("fdbtestbr")
+			snapshot, err := snapshotInTestNS()
+			if err != nil {
+				return err
+			}
+			bridge, err := ensureSwitchingBridge(snapshot, "fdbtestbr")
 			if err != nil {
 				return err
 			}
@@ -299,7 +581,8 @@ var _ = Describe("VLAN-aware VXLAN and endpoint primitives", func() {
 
 			// The kernel rejects an FDB entry whose VLAN is missing from the
 			// bridge's self entry; setupVNI configures it before installing.
-			Expect(ensurePortVlans(bridge, newTrunk([]uint16{internalVLANID}), true /* bridgeInterface */)).To(Succeed())
+			Expect(snapshot.ensurePortVlans(bridge, newTrunk([]uint16{internalVLANID}),
+				true /* bridgeInterface */)).To(Succeed())
 
 			Expect(ensureLocalFDBEntry(bridge, internalVLANID, mac)).To(Succeed())
 			Expect(hasLocalFDBEntry(bridge, internalVLANID, mac)).To(BeTrue(),
@@ -325,9 +608,11 @@ func hasLocalFDBEntry(bridge *netlink.Bridge, vid uint16, mac []byte) bool {
 	return false
 }
 
-// vtepDeviceInTestNS creates a dummy carrying vtepIP so an external VXLAN can
-// use it as its VTEP source, mirroring the tunnel loopback of a real node.
-func vtepDeviceInTestNS(vtepIP string) (netlink.Link, error) {
+const testVTEPIP = "192.0.2.1/32"
+
+// vtepDeviceInTestNS creates a dummy carrying testVTEPIP so an external VXLAN
+// can use it as its VTEP source, mirroring the tunnel loopback of a real node.
+func vtepDeviceInTestNS() (netlink.Link, error) {
 	const name = "vtepdummy"
 	link, err := netlink.LinkByName(name)
 	if errors.As(err, &netlink.LinkNotFoundError{}) {
@@ -339,7 +624,7 @@ func vtepDeviceInTestNS(vtepIP string) (netlink.Link, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := AssignIPToInterface(link, vtepIP); err != nil {
+	if err := AssignIPToInterface(link, testVTEPIP); err != nil {
 		return nil, err
 	}
 	if err := linkSetUp(link); err != nil {

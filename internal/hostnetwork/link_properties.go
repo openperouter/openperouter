@@ -253,8 +253,9 @@ func linkSetUp(l netlink.Link) error {
 	return netlink.LinkSetUp(l)
 }
 
-// linkSetMaster sets the master of a link only if it's not already set to the desired master.
-// This avoids unnecessary RTM_NEWLINK events that can cause FRR to flush neighbor entries.
+// linkSetMaster sets the master of a link only if it's not already set to the
+// desired master. This avoids unnecessary RTM_NEWLINK events that can cause FRR
+// to flush neighbor entries.
 func linkSetMaster(link, master netlink.Link) error {
 	currentLink, err := netlink.LinkByIndex(link.Attrs().Index)
 	if err != nil {
