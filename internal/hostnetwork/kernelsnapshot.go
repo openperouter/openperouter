@@ -24,9 +24,20 @@ type kernelSnapshot struct {
 	links        []netlink.Link
 }
 
-// newkernelSnapshot indexes links by name and index and expands the bridge VLAN
-// memberships by link index.
-func newkernelSnapshot(links []netlink.Link, vlans map[int32][]*nl.BridgeVlanInfo) *kernelSnapshot {
+// newKernelSnapshot returns a snapshot of ns, using links as the listing the
+// caller already took so a reconcile does not list them twice. It reads the
+// bridge VLAN memberships itself, which no other pass produces. The returned
+// snapshot is not refreshed automatically.
+func newKernelSnapshot(ns netns.NsHandle, links []netlink.Link) (*kernelSnapshot, error) {
+	handle, err := netlink.NewHandleAt(ns)
+	if err != nil {
+		return nil, fmt.Errorf("opening netlink handle for namespace: %w", err)
+	}
+	defer handle.Close()
+	vlans, err := handle.BridgeVlanList()
+	if err != nil {
+		return nil, fmt.Errorf("listing bridge VLANs: %w", err)
+	}
 	snapshot := &kernelSnapshot{
 		linksByName:  make(map[string]netlink.Link, len(links)),
 		linksByIndex: make(map[int]netlink.Link, len(links)),
@@ -38,28 +49,22 @@ func newkernelSnapshot(links []netlink.Link, vlans map[int32][]*nl.BridgeVlanInf
 	for index, entries := range vlans {
 		snapshot.vlansByIndex[int(index)] = vlanMembershipsForNetlink(entries)
 	}
-	return snapshot
+	return snapshot, nil
 }
 
-// snapshotNamespace enumerates ns once and returns its links and bridge VLAN
-// memberships. It is the entry point for a reconcile pass; the returned
-// snapshot is not refreshed automatically.
-func snapshotNamespace(ns netns.NsHandle) (*kernelSnapshot, error) {
+// LinksInNamespace returns the links of ns through one netlink handle, for
+// callers that need a listing but not the indexed snapshot.
+func LinksInNamespace(ns netns.NsHandle) ([]netlink.Link, error) {
 	handle, err := netlink.NewHandleAt(ns)
 	if err != nil {
 		return nil, fmt.Errorf("opening netlink handle for namespace: %w", err)
 	}
 	defer handle.Close()
-
 	links, err := handle.LinkList()
 	if err != nil {
 		return nil, fmt.Errorf("listing links: %w", err)
 	}
-	vlans, err := handle.BridgeVlanList()
-	if err != nil {
-		return nil, fmt.Errorf("listing bridge VLANs: %w", err)
-	}
-	return newkernelSnapshot(links, vlans), nil
+	return links, nil
 }
 
 // refreshVLANs re-reads the VLAN memberships of bridge and its ports from the

@@ -28,11 +28,11 @@ func TestSetupVNIsWhenSharedStateFails(t *testing.T) {
 		L2VNIs: []hostnetwork.L2VNIParams{l2VNI},
 	}
 
-	_, configuratorErr := hostnetwork.NewVNIConfigurator(netns.None(), nil)
+	_, configuratorErr := hostnetwork.NewVNIConfigurator(netns.None(), nil, nil)
 	require.Error(t, configuratorErr, "the invalid namespace handle must make the configurator fail")
 	wantErr := fmt.Sprintf("transient host failure: %v", configuratorErr)
 
-	result, errs := setupVNIs(context.Background(), netns.None(), nil, hostConfig)
+	result, errs := setupVNIs(context.Background(), netns.None(), nil, nil, hostConfig)
 
 	require.Equal(t, []hostnetwork.L3VNIParams{l3VNI}, result.l3VNIs)
 	require.Equal(t, []hostnetwork.L3VPNParams{l3VPN}, result.l3VPNs)
@@ -47,7 +47,7 @@ func TestSetupVNIsWhenSharedStateFails(t *testing.T) {
 func TestSetupVNIsWithoutVNIs(t *testing.T) {
 	// A reconcile without VNIs must not touch the host, so the invalid router
 	// namespace handle it is given does not produce errors.
-	result, errs := setupVNIs(context.Background(), netns.None(), nil, conversion.HostConfigData{})
+	result, errs := setupVNIs(context.Background(), netns.None(), nil, nil, conversion.HostConfigData{})
 
 	require.Empty(t, result.l3VNIs)
 	require.Empty(t, result.l3VPNs)

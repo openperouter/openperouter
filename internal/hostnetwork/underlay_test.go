@@ -482,3 +482,18 @@ func createTestNS(testNs string) netns.NsHandle {
 	Expect(err).NotTo(HaveOccurred())
 	return newNs
 }
+
+// snapshotInTestNS returns a snapshot of the network namespace the caller is
+// currently in.
+func snapshotInTestNS() (*kernelSnapshot, error) {
+	ns, err := netns.Get()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = ns.Close() }()
+	links, err := LinksInNamespace(ns)
+	if err != nil {
+		return nil, err
+	}
+	return newKernelSnapshot(ns, links)
+}

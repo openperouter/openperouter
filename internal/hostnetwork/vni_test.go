@@ -72,12 +72,15 @@ var _ = Describe("L3 VNI configuration", func() {
 			Expect(inVLANEndpoint(testNS, vni, func(endpoint netlink.Link) error {
 				return netlink.LinkSetHardwareAddr(endpoint, net.HardwareAddr{2, 0, 0, 0, 0, 2})
 			})).To(Succeed())
-			Expect(cfg.SetupL3VNI(context.Background(), params)).To(Succeed())
+			// A configurator carries one reconcile's view of the namespace, so
+			// drift introduced from outside is seen by the next reconcile's
+			// configurator, not this one.
+			Expect(newConfiguratorForTest(ovsClient).SetupL3VNI(context.Background(), params)).To(Succeed())
 			Expect(l3VNISVIMAC(testNS, vni)).To(Equal(routerMAC))
 
 			By(fmt.Sprintf("recreating the router MAC of L3VNI %d", vni))
 			Expect(inVLANEndpoint(testNS, vni, netlink.LinkDel)).To(Succeed())
-			Expect(cfg.SetupL3VNI(context.Background(), params)).To(Succeed())
+			Expect(newConfiguratorForTest(ovsClient).SetupL3VNI(context.Background(), params)).To(Succeed())
 			Expect(l3VNISVIMAC(testNS, vni)).To(Equal(routerMAC))
 		}
 	})
@@ -246,9 +249,9 @@ var _ = Describe("L3 VNI configuration", func() {
 		toDelete := params[1]
 
 		By("removing non configured L3VNIs")
-		err := RemoveNonConfiguredVNIsInNamespace(testNS, ovsClient, []VNIParams{remaining.VNIParams})
+		err := removeNonConfiguredVNIsInNamespace(testNS, ovsClient, []VNIParams{remaining.VNIParams})
 		Expect(err).NotTo(HaveOccurred())
-		err = RemoveNonConfiguredVRFsInNamespace(testNS, map[string]bool{remaining.VRF: true})
+		err = removeNonConfiguredVRFsInNamespace(testNS, map[string]bool{remaining.VRF: true})
 		Expect(err).NotTo(HaveOccurred())
 
 		By("checking remaining L3VNIs")
@@ -493,9 +496,9 @@ var _ = Describe("L2 VNI configuration", func() {
 		}, 30*time.Second, 1*time.Second).Should(Succeed())
 
 		By("removing the VNI")
-		err = RemoveNonConfiguredVNIsInNamespace(testNS, ovsClient, []VNIParams{})
+		err = removeNonConfiguredVNIsInNamespace(testNS, ovsClient, []VNIParams{})
 		Expect(err).NotTo(HaveOccurred())
-		err = RemoveNonConfiguredVRFsInNamespace(testNS, map[string]bool{})
+		err = removeNonConfiguredVRFsInNamespace(testNS, map[string]bool{})
 		Expect(err).NotTo(HaveOccurred())
 
 		By("checking the VNI is removed")
@@ -631,9 +634,9 @@ var _ = Describe("L2 VNI configuration", func() {
 		toDelete := params[1]
 
 		By("removing non configured L2VNIs")
-		err := RemoveNonConfiguredVNIsInNamespace(testNS, ovsClient, []VNIParams{remaining.VNIParams})
+		err := removeNonConfiguredVNIsInNamespace(testNS, ovsClient, []VNIParams{remaining.VNIParams})
 		Expect(err).NotTo(HaveOccurred())
-		err = RemoveNonConfiguredVRFsInNamespace(testNS, map[string]bool{remaining.VRF: true})
+		err = removeNonConfiguredVRFsInNamespace(testNS, map[string]bool{remaining.VRF: true})
 		Expect(err).NotTo(HaveOccurred())
 
 		By("checking remaining L2VNIs")
@@ -1384,7 +1387,9 @@ func newConfiguratorForTest(ovsClient *OVSClient) *VNIConfigurator {
 	DeferCleanup(func() {
 		Expect(ns.Close()).To(Succeed())
 	})
-	cfg, err := NewVNIConfigurator(ns, ovsClient)
+	links, err := LinksInNamespace(ns)
+	Expect(err).NotTo(HaveOccurred())
+	cfg, err := NewVNIConfigurator(ns, ovsClient, links)
 	Expect(err).NotTo(HaveOccurred())
 	return cfg
 }

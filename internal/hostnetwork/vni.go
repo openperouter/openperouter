@@ -126,14 +126,14 @@ func (e NotRouterInterfaceError) Error() string {
 }
 
 // NewVNIConfigurator builds a VNIConfigurator for the router namespace handle
-// ns, bound to ovsClient for OVS-backed host masters. The caller keeps
-// ownership of both and must keep them open for as long as the configurator is
-// in use.
-func NewVNIConfigurator(ns netns.NsHandle, ovsClient *OVSClient) (*VNIConfigurator, error) {
+// ns, bound to ovsClient for OVS-backed host masters. links are the router
+// namespace links the caller already listed. The caller keeps ownership of both
+// and must keep them open for as long as the configurator is in use.
+func NewVNIConfigurator(ns netns.NsHandle, ovsClient *OVSClient, routerLinks []netlink.Link) (*VNIConfigurator, error) {
 	// One snapshot serves every VNI of the reconcile: the VNIs own disjoint
 	// devices, and each step records what it creates or deletes, so sharing it
 	// cannot make one VNI observe another's device.
-	snapshot, err := snapshotNamespace(ns)
+	snapshot, err := newKernelSnapshot(ns, routerLinks)
 	if err != nil {
 		return nil, fmt.Errorf("could not read the router namespace state: %w", err)
 	}
@@ -479,7 +479,10 @@ func RemoveAllVNIsInNamespace(ns netns.NsHandle, ovsClient *OVSClient) error {
 func RemoveNonConfiguredVNIs(ovsClient *OVSClient, targetNS string, params []VNIParams) error {
 	ns, err := netns.GetFromPath(targetNS)
 	if err != nil {
-		return fmt.Errorf("RemoveNonConfiguredVNIs: Failed to get network namespace %s: %w", targetNS, err)
+		// Host cleanup does not need the router namespace, so run it even though
+		// the router-side leftovers cannot be reached.
+		nsErr := fmt.Errorf("RemoveNonConfiguredVNIs: Failed to get network namespace %s: %w", targetNS, err)
+		return joinRouterAndHostErrors(nsErr, removeHostSideVNIsForParams(ovsClient, params))
 	}
 	defer func() {
 		if err := ns.Close(); err != nil {
@@ -490,23 +493,41 @@ func RemoveNonConfiguredVNIs(ovsClient *OVSClient, targetNS string, params []VNI
 	return removeNonConfiguredVNIs(ns, ovsClient, params)
 }
 
-// RemoveNonConfiguredVNIsInNamespace removes from the already open router
+// removeNonConfiguredVNIsInNamespace removes from the already open router
 // namespace handle ns the leftovers corresponding to VNIs that are not
 // configured anymore.
-func RemoveNonConfiguredVNIsInNamespace(ns netns.NsHandle, ovsClient *OVSClient, params []VNIParams) error {
+func removeNonConfiguredVNIsInNamespace(ns netns.NsHandle, ovsClient *OVSClient, params []VNIParams) error {
 	return removeNonConfiguredVNIs(ns, ovsClient, params)
 }
 
 func removeNonConfiguredVNIs(ns netns.NsHandle, ovsClient *OVSClient, params []VNIParams) error {
-	vnis := map[int32]bool{}
-	for _, p := range params {
-		vnis[p.VNI] = true
+	hostLinks, err := netlink.LinkList()
+	if err != nil {
+		return fmt.Errorf("RemoveNonConfiguredVNIs: failed to list host links: %w", err)
 	}
+	namespaceLinks, err := LinksInNamespace(ns)
+	if err != nil {
+		nsErr := fmt.Errorf("RemoveNonConfiguredVNIs: failed to list namespace links: %w", err)
+		return joinRouterAndHostErrors(nsErr, removeHostSideVNIs(vnisToKeep(params), ovsClient, hostLinks))
+	}
+	return RemoveNonConfiguredVNIsFromLinks(ovsClient, ns, params, hostLinks, namespaceLinks)
+}
 
-	errs := removeHostSideVNIs(vnis, ovsClient)
+// RemoveNonConfiguredVNIsFromLinks removes the leftovers using link listings
+// the caller already took, so one reconcile lists each namespace once instead
+// of once per cleanup pass.
+func RemoveNonConfiguredVNIsFromLinks(
+	ovsClient *OVSClient,
+	ns netns.NsHandle,
+	params []VNIParams,
+	hostLinks, routerLinks []netlink.Link,
+) error {
+	vnis := vnisToKeep(params)
+
+	errs := removeHostSideVNIs(vnis, ovsClient, hostLinks)
 
 	if err := netnamespace.In(ns, func() error {
-		nsErrors := removeNamespaceSideVNIs(vnis)
+		nsErrors := removeNamespaceSideVNIs(vnis, routerLinks)
 		return errors.Join(nsErrors...)
 	}); err != nil {
 		errs = append(errs, err)
@@ -518,13 +539,9 @@ func removeNonConfiguredVNIs(ns netns.NsHandle, ovsClient *OVSClient, params []V
 	return nil
 }
 
-func removeHostSideVNIs(vnis map[int32]bool, ovsClient *OVSClient) []error {
+func removeHostSideVNIs(vnis map[int32]bool, ovsClient *OVSClient, hostLinks []netlink.Link) []error {
 	var failedDeletes []error
 
-	hostLinks, err := netlink.LinkList()
-	if err != nil {
-		return []error{fmt.Errorf("remove non configured vnis: failed to list links: %w", err)}
-	}
 	if err := deleteLinksForType(BridgeLinkType, vnis, hostLinks, vniFromHostBridgeName); err != nil {
 		failedDeletes = append(failedDeletes, fmt.Errorf("remove bridge links: %w", err))
 	}
@@ -535,13 +552,33 @@ func removeHostSideVNIs(vnis map[int32]bool, ovsClient *OVSClient) []error {
 	return append(failedDeletes, removeHostSideVeths(hostLinks, HostEVPNPrefix, vnis)...)
 }
 
-func removeNamespaceSideVNIs(vnis map[int32]bool) []error {
+// removeHostSideVNIsForParams lists the host links on its own and removes the
+// host-side leftovers of the VNIs that are not configured anymore.
+func removeHostSideVNIsForParams(ovsClient *OVSClient, params []VNIParams) []error {
+	hostLinks, err := netlink.LinkList()
+	if err != nil {
+		return []error{fmt.Errorf("RemoveNonConfiguredVNIs: failed to list host links: %w", err)}
+	}
+	return removeHostSideVNIs(vnisToKeep(params), ovsClient, hostLinks)
+}
+
+func vnisToKeep(params []VNIParams) map[int32]bool {
+	vnis := make(map[int32]bool, len(params))
+	for _, p := range params {
+		vnis[p.VNI] = true
+	}
+	return vnis
+}
+
+// joinRouterAndHostErrors reports the router-side failure together with the
+// host-side cleanup errors, so neither is dropped.
+func joinRouterAndHostErrors(routerErr error, hostErrs []error) error {
+	return errors.Join(append([]error{routerErr}, hostErrs...)...)
+}
+
+func removeNamespaceSideVNIs(vnis map[int32]bool, links []netlink.Link) []error {
 	var failedDeletes []error
 
-	links, err := netlink.LinkList()
-	if err != nil {
-		return []error{fmt.Errorf("remove non configured vnis: failed to list links: %w", err)}
-	}
 	// Delete upper devices before their parents: a previous partial deletion may
 	// already have removed some children from this snapshot.
 	for _, owned := range []struct {
