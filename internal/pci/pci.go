@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+
+	"github.com/vishvananda/netlink"
 )
 
 const (
@@ -61,19 +63,26 @@ func (s Sysfs) PCIAddressForNetDevice(name string) (string, error) {
 
 // PCIAddressForVF returns the PCI address of the VF with the given index on
 // the PF netdev, by reading the PF's "virtfn<index>" sysfs symlink.
+// pfName may be an alternative name; sysfs only exposes the primary name.
 func (s Sysfs) PCIAddressForVF(pfName string, vfIndex int) (string, error) {
-	if os.Getenv(emulatedVFsEnv) != "" {
-		return s.PCIAddressForNetDevice(emulatedVFName(pfName, vfIndex))
+	pfLink, err := netlink.LinkByName(pfName)
+	if err != nil {
+		return "", fmt.Errorf("failed to find PF %q: %w", pfName, err)
 	}
-	vfLink := filepath.Join(s.Root, "class", "net", pfName, "device", fmt.Sprintf("virtfn%d", vfIndex))
+	pfMainName := pfLink.Attrs().Name
+
+	if os.Getenv(emulatedVFsEnv) != "" {
+		return s.PCIAddressForNetDevice(emulatedVFName(pfMainName, vfIndex))
+	}
+	vfLink := filepath.Join(s.Root, "class", "net", pfMainName, "device", fmt.Sprintf("virtfn%d", vfIndex))
 	target, err := os.Readlink(vfLink)
 	if err != nil {
-		return "", fmt.Errorf("failed to resolve VF %d of PF %q to PCI address: %w", vfIndex, pfName, err)
+		return "", fmt.Errorf("failed to resolve VF %d of PF %q to PCI address: %w", vfIndex, pfMainName, err)
 	}
 	pciAddr := filepath.Base(target)
 	if !isPCIAddress(pciAddr) {
 		return "", fmt.Errorf("resolved VF symlink target %q for VF %d of %q does not look like a PCI address",
-			pciAddr, vfIndex, pfName)
+			pciAddr, vfIndex, pfMainName)
 	}
 	return pciAddr, nil
 }
