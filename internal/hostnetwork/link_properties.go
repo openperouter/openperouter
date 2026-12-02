@@ -4,8 +4,10 @@ package hostnetwork
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"net"
 	"os"
@@ -44,11 +46,41 @@ func AssignIPToInterface(link netlink.Link, address string) error {
 	return nil
 }
 
+// gatewayLinkLocal returns the IPv6 link-local address the L2 gateway SVI uses
+// as the source for neighbor discovery. The anycast gateway MAC is identical on
+// every node, so the EUI-64 address derived from it would be the same across the
+// whole L2 domain. Instead of introducing another node identity, the interface
+// identifier is derived from the VTEP IP: ipam.TunnelEndpointIP computes it from
+// the tunnel endpoint pool and the node index, and an EVPN domain already
+// requires it to be unique per node. Hashing it also keeps IPv4 and IPv6 VTEPs
+// on the same stable derivation.
+func gatewayLinkLocal(vtepIP string) (string, error) {
+	ip, _, err := net.ParseCIDR(vtepIP)
+	if err != nil {
+		return "", fmt.Errorf("failed to parse VTEP IP %s: %w", vtepIP, err)
+	}
+	hashed := fnv.New64a()
+	// hash.Hash.Write never returns an error.
+	_, _ = hashed.Write(ip.To16())
+	linkLocal := make(net.IP, net.IPv6len)
+	linkLocal[0], linkLocal[1] = 0xfe, 0x80
+	binary.BigEndian.PutUint64(linkLocal[8:], hashed.Sum64())
+	return fmt.Sprintf("%s/64", linkLocal), nil
+}
+
 type AddressFilter func(netlink.Addr) bool
 
 func ExcludeLinkLocal() AddressFilter {
 	return func(addr netlink.Addr) bool {
 		return !addr.IP.IsLinkLocalMulticast() && !addr.IP.IsLinkLocalUnicast()
+	}
+}
+
+// excludeAddress matches every address but the given one, so a convergence can
+// keep the desired address in place instead of deleting and re-adding it.
+func excludeAddress(desired netlink.Addr) AddressFilter {
+	return func(addr netlink.Addr) bool {
+		return !sameAddress(addr, desired)
 	}
 }
 
@@ -311,4 +343,24 @@ func LinkExists(name string) (bool, error) {
 		return false, fmt.Errorf("failed to find link %s: %w", name, err)
 	}
 	return true, nil
+}
+
+// ensureLinkLocalAddress converges the IPv6 link-local addresses of link to
+// address. Addresses left behind by a previous VTEP are removed, so the source
+// used for neighbor discovery stays unique across the nodes of an L2 domain.
+func ensureLinkLocalAddress(link netlink.Link, address string) error {
+	desired, err := netlink.ParseAddr(address)
+	if err != nil {
+		return fmt.Errorf("failed to parse link-local address %s: %w", address, err)
+	}
+	if err := removeAddresses(link, netlink.FAMILY_V6, onlyLinkLocal(), excludeAddress(*desired)); err != nil {
+		return fmt.Errorf("failed to converge link-local addresses on %s: %w", link.Attrs().Name, err)
+	}
+	return AssignIPToInterface(link, address)
+}
+
+func sameAddress(a, b netlink.Addr) bool {
+	aMask, _ := a.Mask.Size()
+	bMask, _ := b.Mask.Size()
+	return a.IP.Equal(b.IP) && aMask == bMask
 }

@@ -80,6 +80,77 @@ func TestOnlyLinkLocal(t *testing.T) {
 	}
 }
 
+func TestExcludeAddress(t *testing.T) {
+	tests := []struct {
+		name    string
+		address string
+		exclude string
+		want    bool
+	}{
+		{name: "another address", address: "fe80::1/64", exclude: "fe80::2/64", want: true},
+		{name: "the same address", address: "fe80::1/64", exclude: "fe80::1/64", want: false},
+		{
+			name:    "the same address with another prefix length",
+			address: "fe80::1/64",
+			exclude: "fe80::1/48",
+			want:    true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			addr := mustParseAddr(t, tc.address)
+			excluded := mustParseAddr(t, tc.exclude)
+			if got := excludeAddress(*excluded)(*addr); got != tc.want {
+				t.Errorf("excludeAddress(%s)(%s) = %v, want %v", tc.exclude, tc.address, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGatewayLinkLocal(t *testing.T) {
+	tests := []struct {
+		name   string
+		vtepIP string
+	}{
+		{name: "IPv4 VTEP", vtepIP: "100.65.0.0/32"},
+		{name: "another IPv4 VTEP", vtepIP: "100.65.0.1/32"},
+		{name: "IPv6 VTEP", vtepIP: "2001:db8::9/128"},
+		{name: "another IPv6 VTEP", vtepIP: "2001:db8::10/128"},
+	}
+	seen := map[string]string{}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := gatewayLinkLocal(tc.vtepIP)
+			if err != nil {
+				t.Fatalf("gatewayLinkLocal(%s) failed: %v", tc.vtepIP, err)
+			}
+			addr := mustParseAddr(t, got)
+			if !addr.IP.IsLinkLocalUnicast() {
+				t.Fatalf("gatewayLinkLocal(%s) = %s, want a link-local address", tc.vtepIP, got)
+			}
+			if ones, _ := addr.Mask.Size(); ones != 64 {
+				t.Errorf("gatewayLinkLocal(%s) = %s, want a /64", tc.vtepIP, got)
+			}
+
+			again, err := gatewayLinkLocal(tc.vtepIP)
+			if err != nil || again != got {
+				t.Fatalf("gatewayLinkLocal(%s) is not stable: got %s then %s (err %v)",
+					tc.vtepIP, got, again, err)
+			}
+			if other, ok := seen[got]; ok {
+				t.Fatalf("VTEPs %s and %s share the link-local address %s", other, tc.vtepIP, got)
+			}
+			seen[got] = tc.vtepIP
+		})
+	}
+
+	t.Run("invalid VTEP IP", func(t *testing.T) {
+		if _, err := gatewayLinkLocal("not-a-cidr"); err == nil {
+			t.Fatal("expected an error for an invalid VTEP IP")
+		}
+	})
+}
+
 func TestAutoconfigured(t *testing.T) {
 	tests := []struct {
 		name    string
