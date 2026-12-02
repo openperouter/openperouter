@@ -199,7 +199,13 @@ func l3VNIBridgeOptions(mac net.HardwareAddr) []NetlinkOption {
 // The VRF must already exist (created by SetupL3VNI); setupBridge
 // looks it up and binds the bridge to it.
 func (c *VNIConfigurator) SetupL2VNI(ctx context.Context, params L2VNIParams) error {
-	if err := c.setupVNI(ctx, params.VNIParams); err != nil {
+	var bridgeOptions []NetlinkOption
+	if len(params.L2GatewayIPs) > 0 {
+		// The gateway SVI owns an explicit link-local; stop the kernel from
+		// deriving another one from the shared anycast MAC.
+		bridgeOptions = append(bridgeOptions, setAddrGenModeNone)
+	}
+	if err := c.setupVNI(ctx, params.VNIParams, bridgeOptions...); err != nil {
 		return fmt.Errorf("SetupL2VNI: failed to setup VNI: %w", err)
 	}
 	vethNames := vethNamesFromVNI(params.VNI)
@@ -268,6 +274,18 @@ func (c *VNIConfigurator) setupL2VNIRouterSide(params L2VNIParams, vethName stri
 		// setting up the same mac address for all the nodes for distributed gateway
 		if err := ensureBridgeFixedMacAddress(bridge, params.VNI); err != nil {
 			return fmt.Errorf("failed to set bridge mac address %s: %v", name, err)
+		}
+
+		// The kernel probes a stale IPv6 neighbor with a solicitation sourced
+		// from the interface's link-local address: a forwarded packet's source
+		// belongs to another host, so it cannot be used. The anycast MAC cannot
+		// derive a unique link-local, hence the VTEP-derived one.
+		linkLocal, err := GatewayLinkLocal(params.VTEPIP)
+		if err != nil {
+			return err
+		}
+		if err := ensureLinkLocalAddress(bridge, linkLocal); err != nil {
+			return fmt.Errorf("failed to set gateway link-local address on %s: %w", name, err)
 		}
 	}
 	return nil
