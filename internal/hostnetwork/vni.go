@@ -102,6 +102,7 @@ type VNIConfigurator struct {
 	underlayMTU     int
 	vtepDeviceIndex int
 	snapshot        *kernelSnapshot
+	takenTables     map[uint32]struct{}
 }
 
 type HostMaster struct {
@@ -154,13 +155,14 @@ func NewVNIConfigurator(ns netns.NsHandle, ovsClient *OVSClient, routerLinks []n
 		underlayMTU:     underlayMTU,
 		vtepDeviceIndex: vtepDeviceIndex,
 		snapshot:        snapshot,
+		takenTables:     takenRoutingTables(snapshot.links),
 	}, nil
 }
 
 func (c *VNIConfigurator) setupVRFInNS(ctx context.Context, vrf string, options ...string) error {
 	return netnamespace.In(c.ns, func() error {
 		slog.DebugContext(ctx, "setting up vrf", "vrf", vrf)
-		return setupVRF(vrf, options...)
+		return setupVRF(vrf, c.takenTables, options...)
 	})
 }
 
