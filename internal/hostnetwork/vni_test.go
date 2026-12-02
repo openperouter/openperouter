@@ -499,6 +499,43 @@ var _ = Describe("L2 VNI configuration", func() {
 		}, 30*time.Second, 1*time.Second).Should(Succeed())
 	})
 
+	It("should converge the gateway link-local address and remove the stale one", func() {
+		params := L2VNIParams{
+			VNIParams: VNIParams{
+				VRF:       "testred",
+				TargetNS:  testNSPath(),
+				VTEPIP:    "192.170.0.9/32",
+				VNI:       100,
+				VXLanPort: new(int32(4789)),
+			},
+			L2GatewayIPs: []string{"2001:db8::1/64"},
+			HostMaster: &HostMaster{
+				Name: new(bridgeName),
+				Type: BridgeLinkType,
+			},
+		}
+		createVRFInNamespace(testNS, params.VRF)
+		Expect(newConfiguratorForTest(ovsClient).SetupL2VNI(context.Background(), params)).To(Succeed())
+
+		staleLinkLocal := "fe80::bad/64"
+		Expect(netnamespace.In(testNS, func() error {
+			bridge, err := netlink.LinkByName(BridgeName(params.VNI))
+			if err != nil {
+				return err
+			}
+			return AssignIPToInterface(bridge, staleLinkLocal)
+		})).To(Succeed())
+
+		Expect(newConfiguratorForTest(ovsClient).SetupL2VNI(context.Background(), params)).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			g.Expect(netnamespace.In(testNS, func() error {
+				validateL2VNI(g, params)
+				return nil
+			})).To(Succeed())
+		}, 30*time.Second, 1*time.Second).Should(Succeed())
+	})
+
 	It("should work with multiple L2VNIs + cleanup", func() {
 		params := []L2VNIParams{
 			{
@@ -914,11 +951,10 @@ func validateL2VNI(g Gomega, params L2VNIParams) {
 	validateVNI(g, params.VNIParams)
 	validateVethForVNI(g, params.VNIParams)
 
-	bridgeLinkForMode, err := netlink.LinkByName(BridgeName(params.VNI))
-	g.Expect(err).NotTo(HaveOccurred(), "bridge not found for addr_gen_mode check", BridgeName(params.VNI))
-	addrGenModeNone, err := checkAddrGenModeNone(bridgeLinkForMode)
+	bridgeLink, err := netlink.LinkByName(BridgeName(params.VNI))
+	g.Expect(err).NotTo(HaveOccurred(), "bridge not found", BridgeName(params.VNI))
+	addrGenModeNone, err := checkAddrGenModeNone(bridgeLink)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(addrGenModeNone).To(BeFalse(), "L2VNI bridge must NOT have addr_gen_mode=1")
 
 	vethNames := vethNamesFromVNI(params.VNI)
 	peLegLink, err := netlink.LinkByName(vethNames.NamespaceSide)
@@ -929,23 +965,28 @@ func validateL2VNI(g Gomega, params L2VNIParams) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(hasNoIP).To(BeTrue(), "host leg does have ip")
 
-	bridgeLink, err := netlink.LinkByName(BridgeName(params.VNI))
-	g.Expect(err).NotTo(HaveOccurred(), "bridge not found", BridgeName(params.VNI))
 	g.Expect(peLegLink.Attrs().MasterIndex).To(Equal(bridgeLink.Attrs().Index))
-	if len(params.L2GatewayIPs) > 0 {
-		for _, ip := range params.L2GatewayIPs {
-			hasIP, err := interfaceHasIP(bridgeLink, ip)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(hasIP).To(BeTrue(), "bridge does not have ip", ip)
-		}
-
-		validateBridgeMacAddress(g, bridgeLink, params.VNI)
-		return
-	} else {
+	if len(params.L2GatewayIPs) == 0 {
+		g.Expect(addrGenModeNone).To(BeFalse(), "L2VNI bridge without a gateway must NOT have addr_gen_mode=1")
 		hasNoIP, err := interfaceHasNoIP(bridgeLink, netlink.FAMILY_V4)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(hasNoIP).To(BeTrue(), "bridge does have ip")
+		return
 	}
+
+	g.Expect(addrGenModeNone).To(BeTrue(), "L2VNI gateway bridge must have addr_gen_mode=1")
+	for _, ip := range params.L2GatewayIPs {
+		hasIP, err := interfaceHasIP(bridgeLink, ip)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(hasIP).To(BeTrue(), "bridge does not have ip", ip)
+	}
+	expectedLinkLocal, err := GatewayLinkLocal(params.VTEPIP)
+	g.Expect(err).NotTo(HaveOccurred())
+	linkLocals, err := AddressesForInterface(BridgeName(params.VNI), OnlyLinkLocal())
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(linkLocals).To(HaveLen(1), "bridge must have exactly one link-local address")
+	g.Expect(linkLocals[0].IPNet.String()).To(Equal(expectedLinkLocal))
+	validateBridgeMacAddress(g, bridgeLink, params.VNI)
 }
 
 func validateVNI(g Gomega, params VNIParams) {
