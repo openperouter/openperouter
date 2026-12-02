@@ -1491,7 +1491,11 @@ func newConfiguratorForTest(ovsClient *OVSClient) *VNIConfigurator {
 
 func createVRFInNamespace(ns netns.NsHandle, name string) {
 	err := netnamespace.In(ns, func() error {
-		return setupVRF(name)
+		links, err := netlink.LinkList()
+		if err != nil {
+			return err
+		}
+		return setupVRF(name, takenRoutingTables(links))
 	})
 	Expect(err).NotTo(HaveOccurred(), "failed to create VRF %s", name)
 }
