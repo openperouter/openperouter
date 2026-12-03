@@ -355,6 +355,42 @@ func TestFilterValidL2VNIs(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "link-local IPv6 GatewayIPs",
+			vnis: []v1alpha1.L2VNI{
+				{
+					ObjectMeta: metav1.ObjectMeta{Name: "vni1"},
+					Spec: v1alpha1.L2VNISpec{
+						VNI: 1001,
+						RoutingDomain: &v1alpha1.RoutingDomain{
+							Type:  v1alpha1.RoutingDomainTypeL3VNI,
+							L3VNI: &v1alpha1.L3VNIReference{Name: "test-l3vni"},
+						},
+						GatewayIPs: []string{"fe80::1/64"},
+					},
+					Status: &v1alpha1.L2VNIStatus{},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "link-local IPv4 GatewayIPs",
+			vnis: []v1alpha1.L2VNI{
+				{
+					ObjectMeta: metav1.ObjectMeta{Name: "vni1"},
+					Spec: v1alpha1.L2VNISpec{
+						VNI: 1001,
+						RoutingDomain: &v1alpha1.RoutingDomain{
+							Type:  v1alpha1.RoutingDomainTypeL3VNI,
+							L3VNI: &v1alpha1.L3VNIReference{Name: "test-l3vni"},
+						},
+						GatewayIPs: []string{"169.254.1.1/16"},
+					},
+					Status: &v1alpha1.L2VNIStatus{},
+				},
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {

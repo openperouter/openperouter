@@ -996,6 +996,29 @@ var _ = Describe("L2 VNI configuration", func() {
 		}, 30*time.Second, 1*time.Second).Should(Succeed())
 	})
 
+	It("rejects a link-local gateway before setting up the VNI", func() {
+		params := L2VNIParams{
+			VNIParams: VNIParams{
+				VRF:       "testred",
+				TargetNS:  testNSPath(),
+				VTEPIP:    "192.170.0.9/32",
+				VNI:       100,
+				VXLanPort: new(int32(4789)),
+			},
+			L2GatewayIPs: []string{"fe80::1/64"},
+		}
+		createVRFInNamespace(testNS, params.VRF)
+
+		cfg := newConfiguratorForTest(ovsClient)
+		Expect(cfg.SetupL2VNI(context.Background(), params)).To(
+			MatchError(ContainSubstring("must not be link-local")))
+
+		Expect(netnamespace.In(testNS, func() error {
+			checkLinkdeleted(Default, switchingBridgeName(params.VNI))
+			return nil
+		})).To(Succeed(), "the switching bridge must not be created")
+	})
+
 	It("should bind multiple L2VNIs to one routing domain VRF", func() {
 		createVRFInNamespace(testNS, "testred")
 		params := []L2VNIParams{
