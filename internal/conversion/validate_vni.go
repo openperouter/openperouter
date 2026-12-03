@@ -20,6 +20,7 @@ import (
 	openpeerrors "github.com/openperouter/openperouter/internal/errors"
 	"github.com/openperouter/openperouter/internal/filter"
 	"github.com/openperouter/openperouter/internal/ipfamily"
+	"github.com/openperouter/openperouter/internal/ipvalidation"
 )
 
 var (
@@ -198,6 +199,9 @@ func validateL2VNI(l2Vni v1alpha1.L2VNI) error {
 	}
 	if len(l2Vni.Spec.GatewayIPs) > 0 {
 		if _, err := ipfamily.ForCIDRStrings(l2Vni.Spec.GatewayIPs...); err != nil {
+			return fmt.Errorf("invalid gatewayIPs for vni %q = %v: %w", l2Vni.Name, l2Vni.Spec.GatewayIPs, err)
+		}
+		if err := ipvalidation.ValidateL2GatewayIPs(l2Vni.Spec.GatewayIPs); err != nil {
 			return fmt.Errorf("invalid gatewayIPs for vni %q = %v: %w", l2Vni.Name, l2Vni.Spec.GatewayIPs, err)
 		}
 	}
