@@ -4,12 +4,12 @@ set -euo pipefail
 case "$(hostname)" in
     leafkind1)
         vtep=192.0.2.11
-        router_mac=02:00:00:00:00:01
+        router_mac=aa:bb:cc:00:40:91
         address=198.18.21.1/24
         ;;
     leafkind2)
         vtep=192.0.2.12
-        router_mac=02:00:00:00:00:02
+        router_mac=aa:bb:cc:00:40:92
         address=198.18.22.1/24
         ;;
     *)
