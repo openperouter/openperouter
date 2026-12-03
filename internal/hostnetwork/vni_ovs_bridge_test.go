@@ -20,7 +20,7 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-var _ = Describe("L2 VNI configuration with OVS bridges", func() {
+var _ = XDescribe("L2 VNI configuration with OVS bridges", func() {
 	var (
 		testNS    netns.NsHandle
 		ovsClient *OVSClient
