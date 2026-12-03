@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	openpeerrors "github.com/openperouter/openperouter/internal/errors"
+	"github.com/openperouter/openperouter/internal/ipvalidation"
 	"github.com/openperouter/openperouter/internal/netnamespace"
 	"github.com/openperouter/openperouter/internal/ovsmodel"
 	libovsclient "github.com/ovn-kubernetes/libovsdb/client"
@@ -229,6 +230,9 @@ func bridgeMACOption(mac net.HardwareAddr) NetlinkOption {
 // leg to the bridge as an untagged access port, exposing the L2 domain to the
 // default host namespace.
 func (c *VNIConfigurator) SetupL2VNI(ctx context.Context, params L2VNIParams) error {
+	if err := ipvalidation.ValidateL2GatewayIPs(params.L2GatewayIPs); err != nil {
+		return fmt.Errorf("SetupL2VNI: %w", err)
+	}
 	var endpointOptions []NetlinkOption
 	if len(params.L2GatewayIPs) > 0 {
 		mac, err := BridgeFixedMAC(params.VNI)
