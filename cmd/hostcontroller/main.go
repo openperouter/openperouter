@@ -22,6 +22,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -57,6 +58,7 @@ import (
 	"github.com/openperouter/openperouter/internal/dhcp"
 	"github.com/openperouter/openperouter/internal/filewatcher"
 	"github.com/openperouter/openperouter/internal/frr"
+	"github.com/openperouter/openperouter/internal/frrconfig"
 	"github.com/openperouter/openperouter/internal/grout"
 	"github.com/openperouter/openperouter/internal/hostnetwork"
 	"github.com/openperouter/openperouter/internal/logging"
@@ -808,5 +810,10 @@ func newDatapathConfigurator(args parameters) routerconfiguration.DatapathConfig
 			args.groutSocketPath, args.groutUnderlayPortMode(), args.routerMACPrefix,
 		)
 	}
-	return &routerconfiguration.KernelDatapathConfigurator{RouterMACPrefix: args.routerMACPrefix}
+	return &routerconfiguration.KernelDatapathConfigurator{
+		RouterMACPrefix: args.routerMACPrefix,
+		ReadFRRSource: func(ctx context.Context) (net.IP, error) {
+			return frrconfig.ConfiguredSRv6Source(ctx, args.reloaderSocket)
+		},
+	}
 }

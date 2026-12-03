@@ -31,6 +31,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -93,8 +94,20 @@ func serveReload(args Args) error {
 		return fmt.Errorf("failed to listen on unix socket %s: %w", args.unixSocket, err)
 	}
 
+	var reloadMu sync.Mutex
+	serialize := func(handler http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			reloadMu.Lock()
+			defer reloadMu.Unlock()
+			handler(w, r)
+		}
+	}
+	zebra := vtysh.NewDaemonCLIWithTimeout(args.vtyshTimeout, "zebra")
 	unixServer := newServer(
-		[]handlerConfig{{pattern: "/", handler: reloadHandler(args.frrConfigPath)}},
+		[]handlerConfig{
+			{pattern: "/", handler: serialize(reloadHandler(args.frrConfigPath))},
+			{pattern: "/srv6-source", handler: serialize(srv6SourceHandler(zebra))},
+		},
 	)
 
 	watchfrrCli := vtysh.NewDaemonCLIWithTimeout(args.vtyshTimeout, "watchfrr")
@@ -194,6 +207,23 @@ func reloadHandler(frrConfigPath string) func(w http.ResponseWriter, req *http.R
 		}
 		w.WriteHeader(http.StatusOK)
 		slog.Info("reload handler", "event", "reload successful")
+	}
+}
+
+func srv6SourceHandler(zebra vtysh.Cli) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "invalid method", http.StatusMethodNotAllowed)
+			return
+		}
+		result, err := zebra("show segment-routing srv6 manager json")
+		if err != nil {
+			http.Error(w, "read zebra SRv6 manager", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(result))
 	}
 }
 
