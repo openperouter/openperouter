@@ -215,6 +215,7 @@ func main() {
 
 	// In case of modeHost, parse nodeConfig early so that the correct logLevel is set for the logger.
 	var nodeConfig *static.NodeConfig
+	var overrideLogs []pendingLog
 	if args.mode == modeHost {
 		var err error
 		nodeConfig, err = staticconfiguration.ReadNodeConfig(hostModeParams.nodeConfigPath)
@@ -222,7 +223,8 @@ func main() {
 			fmt.Fprintf(os.Stderr, "failed to load the node configuration file: %q", err)
 			os.Exit(1)
 		}
-		if err := overrideHostMode(&args, *nodeConfig); err != nil {
+		overrideLogs, err = overrideHostMode(&args, *nodeConfig)
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "failed to override host mode arguments: %q", err)
 			os.Exit(1)
 		}
@@ -234,6 +236,10 @@ func main() {
 		os.Exit(1)
 	}
 	ctrl.SetLogger(logr.FromSlogHandler(logger.Handler()))
+	overrideLogger := logger.With("logger", "setup")
+	for _, l := range overrideLogs {
+		overrideLogger.Log(context.Background(), l.level, l.msg, l.args...)
+	}
 	setupLog.Info("version", "version", buildversion.Version())
 	setupLog.Info("arguments", "args", fmt.Sprintf("%+v", args))
 
@@ -742,27 +748,48 @@ func validateParameters(args parameters, hostModeParams hostModeParameters) erro
 // with those provided from the configuration files. This allows do
 // have an uniform deployment while being able to provide different
 // knobs for different nodes.
-func overrideHostMode(args *parameters, nodeConfig static.NodeConfig) error {
+// It runs before the logger is initialized, so it returns the messages
+// to be logged once the logger is available.
+func overrideHostMode(args *parameters, nodeConfig static.NodeConfig) ([]pendingLog, error) {
+	var logs []pendingLog
 	if nodeConfig.RouterMACPrefix != "" {
 		args.routerMACPrefix = nodeConfig.RouterMACPrefix
 	}
 	if nodeConfig.LogLevel != "" {
-		setupLog.Info("overriding log level from static configuration", "loglevel", nodeConfig.LogLevel)
+		logs = append(logs, pendingLog{
+			level: slog.LevelWarn,
+			msg:   "DEPRECATED: logLevel in node configuration is deprecated, set logLevel in boot.yaml instead",
+			args:  []any{"loglevel", nodeConfig.LogLevel},
+		})
 		args.logLevel = nodeConfig.LogLevel
 	}
 	if nodeConfig.NodeName != "" {
-		setupLog.Info("overriding node name from static configuration", "nodename", nodeConfig.NodeName)
+		logs = append(logs, pendingLog{
+			level: slog.LevelInfo,
+			msg:   "overriding node name from static configuration",
+			args:  []any{"nodename", nodeConfig.NodeName},
+		})
 		args.nodeName = nodeConfig.NodeName
-		return nil
+		return logs, nil
 	}
 
 	var err error
 	args.nodeName, err = os.Hostname()
 	if err != nil {
-		return fmt.Errorf("failed to get hostname: %w", err)
+		return nil, fmt.Errorf("failed to get hostname: %w", err)
 	}
-	setupLog.Info("nodename not provided, using hostname", "nodename", args.nodeName)
-	return nil
+	logs = append(logs, pendingLog{
+		level: slog.LevelInfo,
+		msg:   "nodename not provided, using hostname",
+		args:  []any{"nodename", args.nodeName},
+	})
+	return logs, nil
+}
+
+type pendingLog struct {
+	level slog.Level
+	msg   string
+	args  []any
 }
 
 func fanOut(ctx context.Context, in <-chan event.GenericEvent, outs ...chan<- event.GenericEvent) {
