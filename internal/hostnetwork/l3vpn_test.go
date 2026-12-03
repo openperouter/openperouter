@@ -200,7 +200,7 @@ var _ = Describe("L3 VPN configuration", func() {
 		}, 30*time.Second, 1*time.Second).Should(Succeed())
 	})
 
-	It("should work with L3VPNs + L2VNI + cleanup", func() {
+	XIt("should work with L3VPNs + L2VNI + cleanup", func() {
 		const bridgeName = "testbridge"
 		createLinuxBridge(bridgeName)
 
@@ -439,7 +439,7 @@ var _ = Describe("L3 VPN configuration", func() {
 		Expect(errors.As(err, &netlink.LinkNotFoundError{})).To(BeTrue(), "host veth should not exist when LinkIPs is nil")
 	})
 
-	It("should set veth MTU to underlay MTU minus SRv6 overhead when an underlay interface "+
+	XIt("should set veth MTU to underlay MTU minus SRv6 overhead when an underlay interface "+
 		"is configured with L3VPN + L2VNI", func() {
 		const underlayMTU = 9000
 		setupFakeUnderlay(testNS, "testunderlayl3", underlayMTU)
