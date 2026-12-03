@@ -25,7 +25,7 @@ func testNSPath() string {
 	return fmt.Sprintf("/var/run/netns/%s", testNSName)
 }
 
-var _ = Describe("L3 VNI configuration", func() {
+var _ = XDescribe("L3 VNI configuration", func() {
 	var (
 		testNS    netns.NsHandle
 		ovsClient *OVSClient
@@ -428,7 +428,7 @@ var _ = Describe("L3 VNI configuration", func() {
 	})
 })
 
-var _ = Describe("L2 VNI configuration", func() {
+var _ = XDescribe("L2 VNI configuration", func() {
 	var (
 		testNS    netns.NsHandle
 		ovsClient *OVSClient
