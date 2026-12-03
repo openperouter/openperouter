@@ -3,6 +3,7 @@
 package main
 
 import (
+	"log/slog"
 	"testing"
 
 	"github.com/openperouter/openperouter/internal/controller/routerconfiguration"
@@ -45,7 +46,8 @@ func TestRouterMACPrefixNodeOverride(t *testing.T) {
 		t.Run(configured, func(t *testing.T) {
 			args := parameters{routerMACPrefix: "02:00:00:00:00:00/32"}
 			config := static.NodeConfig{NodeName: "node-1", RouterMACPrefix: configured}
-			require.NoError(t, overrideHostMode(&args, config))
+			_, err := overrideHostMode(&args, config)
+			require.NoError(t, err)
 			want := "02:00:00:00:00:00/32"
 			if configured != "" {
 				want = configured
@@ -53,6 +55,26 @@ func TestRouterMACPrefixNodeOverride(t *testing.T) {
 			require.Equal(t, want, args.routerMACPrefix)
 		})
 	}
+}
+
+func TestLogLevelNodeOverride(t *testing.T) {
+	args := parameters{logLevel: "info"}
+	config := static.NodeConfig{NodeName: "node-1", LogLevel: "debug"}
+	logs, err := overrideHostMode(&args, config)
+	require.NoError(t, err)
+	require.Equal(t, "debug", args.logLevel)
+	require.Equal(t, []pendingLog{
+		{
+			level: slog.LevelWarn,
+			msg:   "DEPRECATED: logLevel in node configuration is deprecated, set logLevel in boot.yaml instead",
+			args:  []any{"loglevel", "debug"},
+		},
+		{
+			level: slog.LevelInfo,
+			msg:   "overriding node name from static configuration",
+			args:  []any{"nodename", "node-1"},
+		},
+	}, logs)
 }
 
 func TestNewDatapathConfigurator(t *testing.T) {
