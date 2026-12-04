@@ -159,7 +159,6 @@ func NewVNIConfigurator(ns netns.NsHandle, ovsClient *OVSClient, links []netlink
 		vtepDeviceIndex: vtepDeviceIndex,
 		snapshot:        snapshot,
 		takenTables:     takenRoutingTables(snapshot.Links()),
-		trunkSnapshots:  map[string]*trunkPortSnapshot{},
 	}, nil
 }
 
@@ -556,21 +555,28 @@ func removeNamespaceSideVNIs(vnis map[int32]bool, links []netlink.Link) []error 
 
 	// br-pe-<vni> endpoints parented on a trunk bridge belong to the trunk's
 	// garbage collection: a trunk-attached L2VNI has no standalone devices, so
-	// its VNI is (correctly) absent from the standalone keep-set.
-	trunkBridges := make(map[int]struct{})
+	// its VNI is (correctly) absent from the standalone keep-set. A node without
+	// trunk bridges keeps using the caller's listing and allocates nothing.
+	standaloneLinks := links
+	var trunkBridges map[int]struct{}
 	for _, link := range links {
-		if _, err := trunkIDFromBridgeName(link.Attrs().Name); err == nil {
+		if isTrunkDeviceName(link.Attrs().Name, trunkBridgePrefix) {
+			if trunkBridges == nil {
+				trunkBridges = make(map[int]struct{})
+			}
 			trunkBridges[link.Attrs().Index] = struct{}{}
 		}
 	}
-	standaloneLinks := make([]netlink.Link, 0, len(links))
-	for _, link := range links {
-		if link.Type() == "vlan" {
-			if _, onTrunk := trunkBridges[link.Attrs().ParentIndex]; onTrunk {
-				continue
+	if trunkBridges != nil {
+		standaloneLinks = make([]netlink.Link, 0, len(links))
+		for _, link := range links {
+			if link.Type() == "vlan" {
+				if _, onTrunk := trunkBridges[link.Attrs().ParentIndex]; onTrunk {
+					continue
+				}
 			}
+			standaloneLinks = append(standaloneLinks, link)
 		}
-		standaloneLinks = append(standaloneLinks, link)
 	}
 
 	// Delete upper devices before their parents: a previous partial deletion may

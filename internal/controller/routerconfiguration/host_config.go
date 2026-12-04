@@ -127,7 +127,7 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 		if err := hostnetwork.RemoveAllVNIsInNamespace(ns, ovsClient); err != nil {
 			slog.Warn("failed to remove vnis during underlay change", "err", err)
 		}
-		if err := hostnetwork.RemoveAllTrunks(config.targetNamespace); err != nil {
+		if err := hostnetwork.RemoveAllTrunks(ns); err != nil {
 			slog.Warn("failed to remove l2trunks during underlay change", "err", err)
 		}
 		bridgerefresh.StopAllVNIs()
@@ -169,7 +169,7 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 	// trunk-attached one is a delete-and-recreate. Release the VNI from the old
 	// device before setup adds it to the trunk's shared device. A reclaim
 	// failure is scoped the same way: it must not block every other VNI's setup.
-	if err := hostnetwork.ReclaimVNIs(config.targetNamespace, hostConfig.L2VNIs); err != nil {
+	if err := hostnetwork.ReclaimVNIs(ns, routerLinks, hostConfig.L2VNIs); err != nil {
 		resourceErrors = append(resourceErrors, fmt.Errorf("failed to reclaim trunk VNIs: %w", err))
 	}
 
@@ -207,7 +207,8 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 		ovsClient, ns, configuredVNIs, hostLinks, routerLinks); err != nil {
 		return errors.Join(append(resourceErrors, fmt.Errorf("failed to remove deleted vnis: %w", err))...)
 	}
-	if err := hostnetwork.RemoveNonConfiguredTrunks(config.targetNamespace, vnisToKeep.l2Trunks, vnisToKeep.l2VNIs); err != nil {
+	if err := hostnetwork.RemoveNonConfiguredTrunks(
+		ns, vnisToKeep.l2Trunks, vnisToKeep.l2VNIs, routerLinks, hostLinks); err != nil {
 		return errors.Join(append(resourceErrors, fmt.Errorf("failed to remove deleted l2trunks: %w", err))...)
 	}
 	bridgerefresh.StopForRemovedVNIs(vnisToKeep.l2VNIs)
