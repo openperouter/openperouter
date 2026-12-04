@@ -121,7 +121,7 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 		if err := hostnetwork.RemoveAllVNIsInNamespace(ns, ovsClient); err != nil {
 			slog.Warn("failed to remove vnis during underlay change", "err", err)
 		}
-		if err := hostnetwork.RemoveAllTrunks(ctx, config.targetNamespace); err != nil {
+		if err := hostnetwork.RemoveAllTrunks(ctx, ns); err != nil {
 			slog.Warn("failed to remove l2trunks during underlay change", "err", err)
 		}
 		bridgerefresh.StopAllVNIs()
@@ -154,7 +154,7 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 	// device before setup adds it to the trunk's shared device. A reclaim
 	// failure is scoped per-resource: it must not block every other VNI's
 	// setup.
-	if err := hostnetwork.ReclaimVNIs(config.targetNamespace, hostConfig.L2VNIs); err != nil {
+	if err := hostnetwork.ReclaimVNIs(ns, routerLinks, hostConfig.L2VNIs); err != nil {
 		resourceErrors = append(resourceErrors, fmt.Errorf("failed to reclaim trunk VNIs: %w", err))
 	}
 
@@ -168,6 +168,15 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 		}
 	}
 
+	configuredVNIs, configuredVRFs := collectConfiguredResources(vnisToKeep)
+
+	return reconcileRemovals(ctx, ovsClient, ns, config, vnisToKeep, configuredVNIs, configuredVRFs,
+		hostLinks, routerLinks, resourceErrors)
+}
+
+// collectConfiguredResources computes the VNIs that must stay on the node and
+// the VRFs still referenced, from what the setup phase configured.
+func collectConfiguredResources(vnisToKeep vnis) ([]hostnetwork.VNIParams, map[string]bool) {
 	configuredVNIs := make([]hostnetwork.VNIParams, 0, len(vnisToKeep.l3VNIs)+len(vnisToKeep.l2VNIs))
 	configuredVRFs := map[string]bool{}
 	for _, vni := range vnisToKeep.l3VNIs {
@@ -186,13 +195,29 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 	for _, l3vpn := range vnisToKeep.l3VPNs {
 		configuredVRFs[l3vpn.VRF] = true
 	}
+	return configuredVNIs, configuredVRFs
+}
 
+// reconcileRemovals removes the devices of resources the configuration no
+// longer references, joining any failure with the setup errors.
+func reconcileRemovals(
+	ctx context.Context,
+	ovsClient *hostnetwork.OVSClient,
+	ns netns.NsHandle,
+	config interfacesConfiguration,
+	vnisToKeep vnis,
+	configuredVNIs []hostnetwork.VNIParams,
+	configuredVRFs map[string]bool,
+	hostLinks, routerLinks []netlink.Link,
+	resourceErrors []error,
+) error {
 	slog.InfoContext(ctx, "removing deleted vnis")
 	if err := hostnetwork.RemoveNonConfiguredVNIsFromLinks(
 		ovsClient, ns, configuredVNIs, hostLinks, routerLinks); err != nil {
 		return errors.Join(append(resourceErrors, fmt.Errorf("failed to remove deleted vnis: %w", err))...)
 	}
-	if err := hostnetwork.ConvergeTrunks(ctx, config.targetNamespace, vnisToKeep.l2Trunks, vnisToKeep.l2VNIs); err != nil {
+	if err := hostnetwork.ConvergeTrunks(
+		ctx, ns, vnisToKeep.l2Trunks, vnisToKeep.l2VNIs, routerLinks, hostLinks); err != nil {
 		return errors.Join(append(resourceErrors, fmt.Errorf("failed to remove deleted l2trunks: %w", err))...)
 	}
 	bridgerefresh.StopForRemovedVNIs(vnisToKeep.l2VNIs)

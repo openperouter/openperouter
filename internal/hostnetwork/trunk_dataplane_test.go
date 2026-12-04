@@ -17,6 +17,10 @@ import (
 	"github.com/vishvananda/netns"
 )
 
+// unreachableOVSSocketPath forces OVS client calls to fail without assuming
+// the host runs OVS.
+const unreachableOVSSocketPath = "unix:/nonexistent/db.sock"
+
 var _ = Describe("L2Trunk dataplane", func() {
 	const (
 		nsName         = "trunkdpns"
@@ -89,6 +93,17 @@ var _ = Describe("L2Trunk dataplane", func() {
 
 	inNS := func(fn func() error) {
 		Expect(netnamespace.In(ns, fn)).To(Succeed())
+	}
+
+	routerLinks := func() []netlink.Link {
+		links, err := LinksInNamespace(ns)
+		Expect(err).NotTo(HaveOccurred())
+		return links
+	}
+	hostLinks := func() []netlink.Link {
+		links, err := netlink.LinkList()
+		Expect(err).NotTo(HaveOccurred())
+		return links
 	}
 
 	memberships := func(link netlink.Link) []vlanMembership {
@@ -317,8 +332,8 @@ var _ = Describe("L2Trunk dataplane", func() {
 		Expect(cfg.SetupL2TrunkVNI(context.Background(), first)).To(Succeed())
 		Expect(cfg.SetupL2TrunkVNI(context.Background(), second)).To(Succeed())
 
-		Expect(ConvergeTrunks(context.Background(), "/var/run/netns/"+nsName,
-			[]L2TrunkParams{params}, []L2VNIParams{first})).To(Succeed())
+		Expect(ConvergeTrunks(context.Background(), ns,
+			[]L2TrunkParams{params}, []L2VNIParams{first}, routerLinks(), hostLinks())).To(Succeed())
 
 		inNS(func() error {
 			_, err := netlink.LinkByName(BridgeName(first.VNI))
@@ -348,7 +363,8 @@ var _ = Describe("L2Trunk dataplane", func() {
 		vni := trunkedVNI("gone", 100, 10100, []string{"192.168.10.1/24"})
 		Expect(cfg.SetupL2TrunkVNI(context.Background(), vni)).To(Succeed())
 
-		Expect(ConvergeTrunks(context.Background(), "/var/run/netns/"+nsName, nil, nil)).To(Succeed())
+		Expect(ConvergeTrunks(context.Background(), ns, nil, nil,
+			routerLinks(), hostLinks())).To(Succeed())
 
 		_, err := netlink.LinkByName(names.HostSide)
 		Expect(errors.As(err, &netlink.LinkNotFoundError{})).To(BeTrue())
@@ -361,16 +377,70 @@ var _ = Describe("L2Trunk dataplane", func() {
 		})
 	})
 
-	It("keeps a removed trunk's devices when OVS is unavailable, and detaches on the next reconcile", func() {
+	It("removes an orphaned host leg whose peer is absent from the router namespace", func() {
+		// A host leg can outlive its router-side peer (e.g. the peer was
+		// recreated by namespace rebuild); the removal pass must not
+		// require the peer to exist.
+		orphan := &netlink.Veth{
+			LinkAttrs: netlink.LinkAttrs{Name: names.HostSide},
+			PeerName:  "trunkorphan",
+		}
+		Expect(netlink.LinkAdd(orphan)).To(Succeed())
+
+		Expect(ConvergeTrunks(context.Background(), ns, nil, nil,
+			routerLinks(), hostLinks())).To(Succeed())
+
+		_, err := netlink.LinkByName(names.HostSide)
+		Expect(errors.As(err, &netlink.LinkNotFoundError{})).To(BeTrue())
+		_, err = netlink.LinkByName("trunkorphan")
+		Expect(errors.As(err, &netlink.LinkNotFoundError{})).To(BeTrue(), "deleting one leg destroys the pair")
+	})
+
+	It("removes a Linux-bridge trunk's devices even when OVS is unavailable", func() {
+		const hostBridge = "test-br-trunk"
+		createLinuxBridge(hostBridge)
+
 		createVRFInNamespace(ns, trunkVRF)
 		params := trunkParams()
+		params.HostMaster = &HostMaster{Name: new(hostBridge), Type: BridgeLinkType}
 		Expect(cfg.SetupL2Trunk(context.Background(), params)).To(Succeed())
 		vni := trunkedVNI("gone", 100, 10100, []string{"192.168.10.1/24"})
 		Expect(cfg.SetupL2TrunkVNI(context.Background(), vni)).To(Succeed())
 
 		savedSocketPath := OVSSocketPath
-		OVSSocketPath = "unix:/nonexistent/db.sock"
-		err := ConvergeTrunks(context.Background(), "/var/run/netns/"+nsName, nil, nil)
+		OVSSocketPath = unreachableOVSSocketPath
+		err := ConvergeTrunks(context.Background(), ns, nil, nil, routerLinks(), hostLinks())
+		OVSSocketPath = savedSocketPath
+		Expect(err).NotTo(HaveOccurred(), "a Linux-only attachment must not require OVS")
+
+		_, err = netlink.LinkByName(names.HostSide)
+		Expect(errors.As(err, &netlink.LinkNotFoundError{})).To(BeTrue())
+		inNS(func() error {
+			for _, name := range []string{names.NamespaceSide, names.Bridge, names.VXLan, BridgeName(vni.VNI)} {
+				_, err := netlink.LinkByName(name)
+				Expect(errors.As(err, &netlink.LinkNotFoundError{})).To(BeTrue(), "link %s not deleted", name)
+			}
+			return nil
+		})
+		// The external Linux bridge belongs to the operator, not to OpenPERouter.
+		_, err = netlink.LinkByName(hostBridge)
+		Expect(err).NotTo(HaveOccurred(), "operator-owned bridge must be left in place")
+	})
+
+	It("keeps a removed OVS-backed trunk's devices when OVS is unavailable, and detaches on the next reconcile", func() {
+		const bridge = "test-ovs-trunk"
+		Expect(createExternalOVSBridge(bridge)).To(Succeed(), "must pre-provision an OVS bridge")
+
+		createVRFInNamespace(ns, trunkVRF)
+		params := trunkParams()
+		params.HostMaster = &HostMaster{Type: OVSBridgeLinkType, Name: new(bridge)}
+		Expect(cfg.SetupL2Trunk(context.Background(), params)).To(Succeed())
+		vni := trunkedVNI("gone", 100, 10100, []string{"192.168.10.1/24"})
+		Expect(cfg.SetupL2TrunkVNI(context.Background(), vni)).To(Succeed())
+
+		savedSocketPath := OVSSocketPath
+		OVSSocketPath = unreachableOVSSocketPath
+		err := ConvergeTrunks(context.Background(), ns, nil, nil, routerLinks(), hostLinks())
 		OVSSocketPath = savedSocketPath
 		Expect(err).To(MatchError(openpeerrors.ErrTransient))
 
@@ -385,8 +455,8 @@ var _ = Describe("L2Trunk dataplane", func() {
 		})
 
 		By("removing the devices once OVS is reachable again")
-		Expect(ConvergeTrunks(context.Background(), "/var/run/netns/"+nsName,
-			nil, nil)).To(Succeed())
+		Expect(ConvergeTrunks(context.Background(), ns, nil, nil,
+			routerLinks(), hostLinks())).To(Succeed())
 
 		_, err = netlink.LinkByName(names.HostSide)
 		Expect(errors.As(err, &netlink.LinkNotFoundError{})).To(BeTrue())
@@ -419,11 +489,11 @@ var _ = Describe("L2Trunk dataplane", func() {
 
 		By("moving it onto the trunk on the first reconcile")
 		Expect(cfg.SetupL2Trunk(context.Background(), params)).To(Succeed())
-		Expect(ReclaimVNIs("/var/run/netns/"+nsName, []L2VNIParams{trunked})).To(Succeed())
+		Expect(ReclaimVNIs(ns, routerLinks(), []L2VNIParams{trunked})).To(Succeed())
 		Expect(cfg.SetupL2TrunkVNI(context.Background(), trunked)).To(Succeed())
 		Expect(RemoveNonConfiguredVNIs(ovsClient, "/var/run/netns/"+nsName, nil)).To(Succeed())
-		Expect(ConvergeTrunks(context.Background(), "/var/run/netns/"+nsName,
-			[]L2TrunkParams{params}, []L2VNIParams{trunked})).To(Succeed())
+		Expect(ConvergeTrunks(context.Background(), ns,
+			[]L2TrunkParams{params}, []L2VNIParams{trunked}, routerLinks(), hostLinks())).To(Succeed())
 
 		inNS(func() error {
 			for _, name := range []string{vxLanNameFromVNI(vni), switchingBridgeName(vni), vethNamesFromVNI(vni).NamespaceSide} {
@@ -439,9 +509,9 @@ var _ = Describe("L2Trunk dataplane", func() {
 		Expect(errors.As(err, &netlink.LinkNotFoundError{})).To(BeTrue(), "standalone host veth not deleted")
 
 		By("moving it back to standalone on the first reconcile")
-		Expect(ConvergeTrunks(context.Background(), "/var/run/netns/"+nsName,
-			[]L2TrunkParams{params}, nil)).To(Succeed())
-		Expect(ReclaimVNIs("/var/run/netns/"+nsName, []L2VNIParams{standalone})).To(Succeed())
+		Expect(ConvergeTrunks(context.Background(), ns,
+			[]L2TrunkParams{params}, nil, routerLinks(), hostLinks())).To(Succeed())
+		Expect(ReclaimVNIs(ns, routerLinks(), []L2VNIParams{standalone})).To(Succeed())
 		resetConfigurator()
 		Expect(cfg.SetupL2VNI(context.Background(), standalone)).To(Succeed())
 
@@ -458,12 +528,12 @@ var _ = Describe("L2Trunk dataplane", func() {
 		Expect(cfg.SetupL2Trunk(context.Background(), trunkParams())).To(Succeed())
 		id := TrunkID(trunkNamespace, trunkName)
 
-		kept, err := trunkHostPortsToDetach(map[string]struct{}{id: {}})
+		hostLinks, err := netlink.LinkList()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(kept).To(BeEmpty(), "a configured trunk keeps its host leg")
+		Expect(trunkHostPortsToDetach(hostLinks, map[string]struct{}{id: {}})).To(BeEmpty(),
+			"a configured trunk keeps its host leg")
 
-		gone, err := trunkHostPortsToDetach(nil)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(gone).To(HaveKey(id), "a deleted trunk exposes its host leg for cleanup")
+		Expect(trunkHostPortsToDetach(hostLinks, nil)).To(HaveKey(id),
+			"a deleted trunk exposes its host leg for cleanup")
 	})
 })

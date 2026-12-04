@@ -85,7 +85,7 @@ var _ = Describe("L2 VNI configuration with OVS bridges", func() {
 
 	It("should report an unreachable OVSDB as a transient failure", func() {
 		DeferCleanup(func(path string) { OVSSocketPath = path }, OVSSocketPath)
-		OVSSocketPath = "unix:/nonexistent/db.sock"
+		OVSSocketPath = unreachableOVSSocketPath
 
 		createVRFInNamespace(testNS, "testred")
 		params := L2VNIParams{

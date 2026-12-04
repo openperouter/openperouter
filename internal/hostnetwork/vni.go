@@ -177,8 +177,7 @@ func NewVNIConfigurator(ns netns.NsHandle, ovsClient *OVSClient, routerLinks []n
 		underlayMTU:     underlayMTU,
 		vtepDeviceIndex: vtepDeviceIndex,
 		snapshot:        snapshot,
-		takenTables:     takenRoutingTables(snapshot.links),
-		trunkSnapshots:  map[string]*trunkPortSnapshot{},
+		takenTables:     takenRoutingTables(routerLinks),
 	}, nil
 }
 
@@ -606,7 +605,7 @@ func removeNamespaceSideVNIs(vnis map[int32]bool, links []netlink.Link) []error 
 func trunkBridgeIndices(links []netlink.Link) map[int]struct{} {
 	var trunkBridges map[int]struct{}
 	for _, link := range links {
-		if !isTrunkDeviceName(link.Attrs().Name, trunkBridgePrefix) {
+		if _, ok := trunkIDWithPrefix(link.Attrs().Name, trunkBridgePrefix); !ok {
 			continue
 		}
 		if trunkBridges == nil {

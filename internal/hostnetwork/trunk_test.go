@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/vishvananda/netlink"
 )
 
 func TestTrunkID(t *testing.T) {
@@ -50,26 +51,28 @@ func TestTrunkNameParsers(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		parse  func(string) (string, error)
+		prefix string
 		device string
 	}{
-		{name: "host side", parse: trunkIDFromHostName, device: names.HostSide},
-		{name: "router side", parse: trunkIDFromPEName, device: names.NamespaceSide},
-		{name: "bridge", parse: trunkIDFromBridgeName, device: names.Bridge},
-		{name: "vxlan", parse: trunkIDFromVXLanName, device: names.VXLan},
+		{name: "host side", prefix: trunkHostPrefix, device: names.HostSide},
+		{name: "router side", prefix: trunkPEPrefix, device: names.NamespaceSide},
+		{name: "bridge", prefix: trunkBridgePrefix, device: names.Bridge},
+		{name: "vxlan", prefix: trunkVXLanPrefix, device: names.VXLan},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := tt.parse(tt.device)
+			parse := func(name string) (string, error) { return trunkIDFromName(name, tt.prefix) }
+
+			got, err := parse(tt.device)
 			require.NoError(t, err)
 			require.Equal(t, id, got)
 
-			_, err = tt.parse("vni100")
+			_, err = parse("vni100")
 			var notRouter NotRouterInterfaceError
 			require.True(t, errors.As(err, &notRouter), "expected NotRouterInterfaceError, got %v", err)
 
-			_, err = tt.parse(strings.TrimSuffix(tt.device, "b") + "bb")
+			_, err = parse(strings.TrimSuffix(tt.device, "b") + "bb")
 			require.Error(t, err)
 		})
 	}
@@ -193,4 +196,117 @@ func TestTrunkBridgeIndices(t *testing.T) {
 	indices := trunkBridgeIndices(fresh)
 	require.Contains(t, indices, 300)
 	require.Len(t, indices, 1)
+}
+
+func TestOvsEnslavedTrunkLegs(t *testing.T) {
+	names := TrunkDeviceNamesFor("tenant-a", "workloads")
+	id := TrunkID("tenant-a", "workloads")
+
+	leg := func(index, masterIndex int) *netlink.Veth {
+		return &netlink.Veth{LinkAttrs: netlink.LinkAttrs{
+			Index:       index,
+			Name:        names.HostSide,
+			MasterIndex: masterIndex,
+		}}
+	}
+	ovsSystem := &netlink.GenericLink{LinkAttrs: netlink.LinkAttrs{Index: 200, Name: "ovs-system"}, LinkType: "openvswitch"}
+	linuxBridge := &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Index: 201, Name: "br-trunk"}}
+
+	tests := []struct {
+		name       string
+		hostLinks  []netlink.Link
+		candidates map[string]struct{}
+		wantOvs    []string
+	}{
+		{
+			name:       "leg attached to ovs-system needs an OVS detach",
+			hostLinks:  []netlink.Link{leg(100, 200), ovsSystem},
+			candidates: map[string]struct{}{id: {}},
+			wantOvs:    []string{id},
+		},
+		{
+			name:       "leg attached to a Linux bridge does not need OVS",
+			hostLinks:  []netlink.Link{leg(100, 201), linuxBridge},
+			candidates: map[string]struct{}{id: {}},
+			wantOvs:    nil,
+		},
+		{
+			name:       "leg attached to nothing does not need OVS",
+			hostLinks:  []netlink.Link{leg(100, 0)},
+			candidates: map[string]struct{}{id: {}},
+			wantOvs:    nil,
+		},
+		{
+			name:       "leg whose master is missing is kept for the OVS retry",
+			hostLinks:  []netlink.Link{leg(100, 299)},
+			candidates: map[string]struct{}{id: {}},
+			wantOvs:    []string{id},
+		},
+		{
+			name:       "legs that are not in the candidate set are ignored",
+			hostLinks:  []netlink.Link{leg(100, 200), ovsSystem},
+			candidates: map[string]struct{}{},
+			wantOvs:    nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ovsEnslavedTrunkLegs(tt.hostLinks, tt.candidates)
+			require.Equal(t, len(tt.wantOvs), len(got))
+			for _, id := range tt.wantOvs {
+				require.Contains(t, got, id)
+			}
+		})
+	}
+}
+
+func TestMasterlessTrunkLegs(t *testing.T) {
+	names := TrunkDeviceNamesFor("tenant-a", "workloads")
+	id := TrunkID("tenant-a", "workloads")
+
+	leg := func(index, masterIndex int) *netlink.Veth {
+		return &netlink.Veth{LinkAttrs: netlink.LinkAttrs{
+			Index:       index,
+			Name:        names.HostSide,
+			MasterIndex: masterIndex,
+		}}
+	}
+	ovsSystem := &netlink.GenericLink{LinkAttrs: netlink.LinkAttrs{Index: 200, Name: "ovs-system"}, LinkType: "openvswitch"}
+
+	tests := []struct {
+		name       string
+		hostLinks  []netlink.Link
+		candidates map[string]struct{}
+		want       []string
+	}{
+		{
+			name:       "unmastered leg is swept best-effort",
+			hostLinks:  []netlink.Link{leg(100, 0)},
+			candidates: map[string]struct{}{id: {}},
+			want:       []string{id},
+		},
+		{
+			name:       "OVS-enslaved leg is handled by the strict detach path",
+			hostLinks:  []netlink.Link{leg(100, 200), ovsSystem},
+			candidates: map[string]struct{}{id: {}},
+			want:       nil,
+		},
+		{
+			name:       "legs that are not in the candidate set are ignored",
+			hostLinks:  []netlink.Link{leg(100, 0)},
+			candidates: map[string]struct{}{},
+			want:       nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := masterlessTrunkLegs(tt.hostLinks, tt.candidates)
+			require.Equal(t, len(tt.want), len(got))
+			for _, id := range tt.want {
+				require.Contains(t, got, id)
+			}
+		})
+	}
 }
