@@ -4,6 +4,10 @@
 [Unit]
 Description=OpenPERouter FRR Router Pod
 Documentation=https://github.com/openperouter
+{{- range .StartAfter }}
+Wants={{ . }}
+After={{ . }}
+{{- end }}
 
 [Quadlet]
 DefaultDependencies=false

@@ -6,3 +6,5 @@ bgpListenLimit: 4096
 controllerMaxReconcileBackoffSeconds: 30
 ovsRunDir: /run/openvswitch
 ovsSocketPath: unix:/run/openvswitch/db.sock
+
+startAfter: [nmstate.service]

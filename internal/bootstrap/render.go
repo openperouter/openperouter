@@ -7,7 +7,6 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,21 +16,14 @@ import (
 
 // Host paths of the rendered files.
 const (
-	quadletDir         = "/etc/containers/systemd/openperouter"
-	frrDaemonsPath     = "/var/lib/openperouter/frr/daemons"
-	quadletFileMode    = 0o644
-	directoryMode      = 0o755
-	templateFileSuffix = ".tmpl"
+	quadletDir      = "/etc/containers/systemd/openperouter"
+	frrDaemonsPath  = quadletDir + "/frr/daemons"
+	quadletFileMode = 0o644
+	directoryMode   = 0o755
 )
 
 //go:embed templates/*.tmpl
 var templatesFS embed.FS
-
-// frrDaemons is the FRR daemons file mounted into the FRR container. It
-// matches the file baked into the router image.
-//
-//go:embed files/daemons
-var frrDaemons []byte
 
 var templates = template.Must(template.New("").Option("missingkey=error").ParseFS(templatesFS, "templates/*.tmpl"))
 
@@ -47,39 +39,64 @@ type templateData struct {
 	Deployment
 	ControllerArgs string
 	FRRDaemonsPath string
+	IsGrout        bool
+	GroutSocket    string
 }
 
 // Render produces the full set of files for the given configuration.
 func Render(deployment Deployment) ([]File, error) {
+	isGrout := deployment.Datapath == datapathGrout
+	socket := "/var/run/grout/grout.sock"
+	if override, ok := deployment.GroutEnv[groutSocketEnv]; ok {
+		socket = override
+	}
 	data := templateData{
+		IsGrout:        isGrout,
+		GroutSocket:    socket,
 		Deployment:     deployment,
-		ControllerArgs: strings.Join(controllerArgs(deployment), " "),
+		ControllerArgs: strings.Join(controllerArgs(deployment, socket), " "),
 		FRRDaemonsPath: frrDaemonsPath,
 	}
 
-	entries, err := fs.Glob(templatesFS, "templates/*"+templateFileSuffix)
-	if err != nil {
-		return nil, err
+	type output struct {
+		template string
+		path     string
 	}
-	files := make([]File, 0, len(entries)+1)
-	for _, entry := range entries {
-		name := filepath.Base(entry)
+	outputs := []output{
+		{"controller.container.tmpl", "controller.container"},
+		{"controllerpod.pod.tmpl", "controllerpod.pod"},
+		{"frr-sockets.volume.tmpl", "frr-sockets.volume"},
+		{"frr.container.tmpl", "frr.container"},
+		{"reloader.container.tmpl", "reloader.container"},
+		{"routerpod.pod.tmpl", "routerpod.pod"},
+		{"daemons.tmpl", "frr/daemons"},
+	}
+	if isGrout {
+		outputs = append(outputs,
+			output{"grout.container.tmpl", "grout.container"},
+			output{"grout.service.tmpl", "units/openperouter-grout-recovery.service"},
+		)
+		if deployment.Grout.AllowedCPUs != "" {
+			outputs = append(outputs, output{"grout.slice.tmpl", filepath.Join("units", deployment.Grout.Slice)})
+		}
+	}
+
+	files := make([]File, 0, len(outputs))
+	for _, entry := range outputs {
 		var buf bytes.Buffer
-		if err := templates.ExecuteTemplate(&buf, name, data); err != nil {
-			return nil, fmt.Errorf("render: %s: %w", name, err)
+		if err := templates.ExecuteTemplate(&buf, entry.template, data); err != nil {
+			return nil, fmt.Errorf("render: %s: %w", entry.template, err)
 		}
 		files = append(files, File{
-			Path:    filepath.Join(quadletDir, strings.TrimSuffix(name, templateFileSuffix)),
+			Path:    filepath.Join(quadletDir, entry.path),
 			content: buf.Bytes(),
 			mode:    quadletFileMode,
 		})
 	}
-
-	files = append(files, File{Path: frrDaemonsPath, content: frrDaemons, mode: quadletFileMode})
 	return files, nil
 }
 
-func controllerArgs(deployment Deployment) []string {
+func controllerArgs(deployment Deployment, groutSocket string) []string {
 	args := []string{
 		"--frrconfig /etc/perouter/frr/frr.conf",
 		"--pid-path /etc/perouter/frr/frr.pid",
@@ -97,12 +114,21 @@ func controllerArgs(deployment Deployment) []string {
 	if deployment.ControllerMaxReconcileBackoffSeconds != nil {
 		args = append(args, fmt.Sprintf("--max-reconcile-backoff=%ds", *deployment.ControllerMaxReconcileBackoffSeconds))
 	}
+	if deployment.Datapath == datapathGrout {
+		args = append(args, "--grout-socket="+groutSocket)
+		if deployment.Grout.TapUnderlay {
+			args = append(args, "--grout-tap-underlay")
+		}
+	}
 	return append(args, "--host-configuration-dir=/etc/openperouter/configs")
 }
 
 // Write writes files under root, creating parent directories as needed.
-// Files with matching content keep their modification times.
+// The output directory is fully owned by bootstrap and replaced on generation.
 func Write(root *os.Root, files []File) error {
+	if err := root.RemoveAll(strings.TrimPrefix(quadletDir, "/")); err != nil {
+		return fmt.Errorf("clear generated output: %w", err)
+	}
 	for _, f := range files {
 		if err := writeFile(root, strings.TrimPrefix(f.Path, "/"), f.content, f.mode); err != nil {
 			return fmt.Errorf("write: %s: %w", f.Path, err)
@@ -112,14 +138,6 @@ func Write(root *os.Root, files []File) error {
 }
 
 func writeFile(root *os.Root, path string, content []byte, mode fs.FileMode) error {
-	existing, err := root.Open(path)
-	if err == nil {
-		data, readErr := io.ReadAll(existing)
-		if readErr == nil && bytes.Equal(data, content) {
-			return errors.Join(existing.Chmod(mode), existing.Close())
-		}
-		_ = existing.Close()
-	}
 	dir := filepath.Dir(path)
 	if err := root.MkdirAll(dir, directoryMode); err != nil {
 		return err

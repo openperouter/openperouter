@@ -39,11 +39,50 @@ With the exception of `image`, these fields share their names and meanings with 
 | `controllerMaxReconcileBackoffSeconds` | No | controller default | At least 1 when set. |
 | `ovsSocketPath` | No | `unix:/var/run/openvswitch/db.sock` | Must be a `unix:` socket inside `ovsRunDir`. |
 | `ovsRunDir` | No | `/var/run/openvswitch` | Mounted into the controller. |
-| `datapath` | No | `kernel` | Only `kernel` is supported for now. |
+| `datapath` | No | `kernel` | Accepts `kernel` or `grout`. Reboot the node after changing datapath. |
 
 ### FRR Daemons
 
-The bootstrap unit writes `/var/lib/openperouter/frr/daemons` at boot. The generated FRR Quadlet mounts that file into the container. Bootstrap currently uses built-in daemon settings.
+The optional `grout` block supports `testMode`, `tapUnderlay`, and `maxMTU`. The two switches default to false. Set MTU to zero or omit it to use the Grout default. Debug logging enables Grout verbosity. Test mode sets both FIB algorithms to `DUMMY` and skips hugepages. With TAP underlay it runs without VFIO and retains TUN access. Use test mode for TAP testing only.
+
+### Grout container overrides
+
+Bootstrap replaces `/etc/containers/systemd/openperouter/` when it regenerates the deployment. Keep site configuration in a sibling drop-in directory under `/etc/containers/systemd/`. Quadlet reads those drop-ins when systemd generates the service units.
+
+Set Grout environment overrides directly in `boot.yaml`. They take precedence over the generated values.
+
+```yaml
+image: quay.io/openperouter/router:main-grout
+datapath: grout
+groutEnv:
+  GROUT_MAX_MTU: "2048"
+```
+
+Use additional `groutEnv` entries for Grout sizing, reverse-path filtering, or FIB algorithms. The required top-level `image` selects the shared runtime image in either datapath. To pin a component image, set `Image=` under `[Container]` in the matching drop-in directory, such as `frr.container.d/` or `controller.container.d/`. In Grout mode, the FRR image needs a compatible `dplane_grout` module.
+
+The default socket path is `/var/run/grout/grout.sock` inside the containers. Set `GROUT_SOCK_PATH` in `groutEnv` to change the socket filename under `/var/run/grout/`. Bootstrap uses the same path for Grout, FRR, and the controller.
+
+### Router pod boot ordering and Grout CPU placement
+
+Use the optional top-level `startAfter` list in `boot.yaml` to start the router pod after host services that prepare its environment. For example, a node that uses NMState to configure its network can use the following settings.
+
+```yaml
+startAfter:
+  - nmstate.service
+grout:
+  slice: grout.slice
+  allowedCPUs: "0-6"
+```
+
+Bootstrap adds both `Wants=` and `After=` for each listed service. Systemd starts those services and waits for their start jobs before starting the router pod. This applies in both kernel and Grout mode. If the controller must wait for a condition that outlasts a service's start job, such as an asynchronous network migration, use the executable controller hook at `/var/lib/openperouter/can_start.sh`.
+
+`grout.slice` assigns Grout to the named systemd slice. With `grout.allowedCPUs` set, bootstrap generates the slice with that CPU set. Omit `allowedCPUs` to use a slice managed by the host. Omit both settings to use systemd's default placement.
+
+Production and TAP test-mode Grout deployments both include coordinated recovery. When Grout fails, including when its health check kills the container, systemd calls the generated recovery service to restart the router and controller pods. Recovery is rate-limited to one attempt per five minutes to avoid a restart loop when a host prerequisite is missing. Inspect `journalctl -u grout.service -u openperouter-grout-recovery.service` for failures.
+
+### Generated FRR daemon settings
+
+At boot, bootstrap writes `/etc/containers/systemd/openperouter/frr/daemons`. The generated FRR Quadlet mounts it inside the container at `/etc/frr/daemons`. When `datapath: grout` is selected, bootstrap adds `-M dplane_grout` to Zebra's startup options so Zebra programs forwarding entries in Grout. Bootstrap replaces the generated file on the next boot.
 
 ## Node Configuration
 
