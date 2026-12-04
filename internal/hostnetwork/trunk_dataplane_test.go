@@ -89,6 +89,17 @@ var _ = Describe("L2Trunk dataplane", func() {
 		Expect(netnamespace.In(ns, fn)).To(Succeed())
 	}
 
+	routerLinks := func() []netlink.Link {
+		links, err := LinksInNamespace(ns)
+		Expect(err).NotTo(HaveOccurred())
+		return links
+	}
+	hostLinks := func() []netlink.Link {
+		links, err := netlink.LinkList()
+		Expect(err).NotTo(HaveOccurred())
+		return links
+	}
+
 	memberships := func(link netlink.Link) []vlanMembership {
 		var got []vlanMembership
 		inNS(func() error {
@@ -298,8 +309,8 @@ var _ = Describe("L2Trunk dataplane", func() {
 		Expect(cfg.SetupL2TrunkVNI(context.Background(), first)).To(Succeed())
 		Expect(cfg.SetupL2TrunkVNI(context.Background(), second)).To(Succeed())
 
-		Expect(RemoveNonConfiguredTrunks("/var/run/netns/"+nsName,
-			[]L2TrunkParams{params}, []L2VNIParams{first})).To(Succeed())
+		Expect(RemoveNonConfiguredTrunks(ns,
+			[]L2TrunkParams{params}, []L2VNIParams{first}, routerLinks(), hostLinks())).To(Succeed())
 
 		inNS(func() error {
 			_, err := netlink.LinkByName(BridgeName(first.VNI))
@@ -324,7 +335,7 @@ var _ = Describe("L2Trunk dataplane", func() {
 	It("removes every device of a deleted trunk", func() {
 		Expect(cfg.SetupL2Trunk(context.Background(), trunkParams())).To(Succeed())
 
-		Expect(RemoveNonConfiguredTrunks("/var/run/netns/"+nsName, nil, nil)).To(Succeed())
+		Expect(RemoveNonConfiguredTrunks(ns, nil, nil, routerLinks(), hostLinks())).To(Succeed())
 
 		_, err := netlink.LinkByName(names.HostSide)
 		Expect(errors.As(err, &netlink.LinkNotFoundError{})).To(BeTrue())
@@ -356,11 +367,11 @@ var _ = Describe("L2Trunk dataplane", func() {
 
 		By("moving it onto the trunk on the first reconcile")
 		Expect(cfg.SetupL2Trunk(context.Background(), params)).To(Succeed())
-		Expect(ReclaimVNIs("/var/run/netns/"+nsName, []L2VNIParams{trunked})).To(Succeed())
+		Expect(ReclaimVNIs(ns, routerLinks(), []L2VNIParams{trunked})).To(Succeed())
 		Expect(cfg.SetupL2TrunkVNI(context.Background(), trunked)).To(Succeed())
 		Expect(RemoveNonConfiguredVNIs(ovsClient, "/var/run/netns/"+nsName, nil)).To(Succeed())
-		Expect(RemoveNonConfiguredTrunks("/var/run/netns/"+nsName,
-			[]L2TrunkParams{params}, []L2VNIParams{trunked})).To(Succeed())
+		Expect(RemoveNonConfiguredTrunks(ns,
+			[]L2TrunkParams{params}, []L2VNIParams{trunked}, routerLinks(), hostLinks())).To(Succeed())
 
 		inNS(func() error {
 			for _, name := range []string{vxLanNameFromVNI(vni), switchingBridgeName(vni), vethNamesFromVNI(vni).NamespaceSide} {
@@ -376,9 +387,9 @@ var _ = Describe("L2Trunk dataplane", func() {
 		Expect(errors.As(err, &netlink.LinkNotFoundError{})).To(BeTrue(), "standalone host veth not deleted")
 
 		By("moving it back to standalone on the first reconcile")
-		Expect(RemoveNonConfiguredTrunks("/var/run/netns/"+nsName,
-			[]L2TrunkParams{params}, nil)).To(Succeed())
-		Expect(ReclaimVNIs("/var/run/netns/"+nsName, []L2VNIParams{standalone})).To(Succeed())
+		Expect(RemoveNonConfiguredTrunks(ns,
+			[]L2TrunkParams{params}, nil, routerLinks(), hostLinks())).To(Succeed())
+		Expect(ReclaimVNIs(ns, routerLinks(), []L2VNIParams{standalone})).To(Succeed())
 		resetConfigurator()
 		Expect(cfg.SetupL2VNI(context.Background(), standalone)).To(Succeed())
 
@@ -395,12 +406,12 @@ var _ = Describe("L2Trunk dataplane", func() {
 		Expect(cfg.SetupL2Trunk(context.Background(), trunkParams())).To(Succeed())
 		id := TrunkID(trunkNamespace, trunkName)
 
-		kept, err := trunkHostPortsToDetach(map[string]struct{}{id: {}})
+		hostLinks, err := netlink.LinkList()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(kept).To(BeEmpty(), "a configured trunk keeps its host leg")
+		Expect(trunkHostPortsToDetach(hostLinks, map[string]struct{}{id: {}})).To(BeEmpty(),
+			"a configured trunk keeps its host leg")
 
-		gone, err := trunkHostPortsToDetach(nil)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(gone).To(HaveKey(id), "a deleted trunk exposes its host leg for cleanup")
+		Expect(trunkHostPortsToDetach(hostLinks, nil)).To(HaveKey(id),
+			"a deleted trunk exposes its host leg for cleanup")
 	})
 })

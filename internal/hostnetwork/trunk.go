@@ -118,6 +118,16 @@ func trunkIDFromName(name, prefix string) (string, error) {
 	return id, nil
 }
 
+// isTrunkDeviceName reports whether name uses a trunk device prefix and the
+// fixed identifier width, without allocating the errors the parsers return.
+// The cleanup passes test every link of the node, so this stays allocation-free.
+func isTrunkDeviceName(name, prefix string) bool {
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	return len(name)-len(prefix) == trunkIDLength
+}
+
 // SetupL2Trunk creates or converges the devices an L2Trunk owns eagerly: the
 // veth pair, the shared VLAN-aware bridge and the shared external vnifilter
 // VXLAN. Per-L2VNI tagged membership and mappings are added by SetupL2TrunkVNI.
@@ -259,6 +269,9 @@ func (c *VNIConfigurator) trunkSnapshotFor(names TrunkDeviceNames, trunkID strin
 		svdVlans:        svdVlans,
 		vniState:        vniState,
 	}
+	if c.trunkSnapshots == nil {
+		c.trunkSnapshots = map[string]*trunkPortSnapshot{}
+	}
 	c.trunkSnapshots[trunkID] = snapshot
 	return snapshot, nil
 }
@@ -353,15 +366,35 @@ func vlanIDForTag(tag int32) (uint16, error) {
 	return uint16(tag), nil
 }
 
-// RemoveAllTrunks removes every trunk device from the target namespace.
-func RemoveAllTrunks(targetNS string) error {
-	return RemoveNonConfiguredTrunks(targetNS, nil, nil)
+// RemoveAllTrunks removes every trunk device from the router namespace handle
+// the caller already opened.
+func RemoveAllTrunks(ns netns.NsHandle) error {
+	routerLinks, err := LinksInNamespace(ns)
+	if err != nil {
+		return fmt.Errorf("RemoveAllTrunks: %w", err)
+	}
+	hostLinks, err := netlink.LinkList()
+	if err != nil {
+		return fmt.Errorf("RemoveAllTrunks: listing host links: %w", err)
+	}
+	return RemoveNonConfiguredTrunks(ns, nil, nil, routerLinks, hostLinks)
 }
 
 // RemoveNonConfiguredTrunks removes trunk devices that no longer correspond to
 // a configured trunk, and converges every surviving trunk to the L2VNIs that
-// reference it. It never removes a trunk that still exists as a resource.
-func RemoveNonConfiguredTrunks(targetNS string, trunks []L2TrunkParams, l2vnis []L2VNIParams) error {
+// reference it. It never removes a trunk that still exists as a resource. ns
+// and both link listings are those of the reconcile caller, so a reconcile with
+// no configured trunks and no trunk devices left does no netlink dump.
+func RemoveNonConfiguredTrunks(
+	ns netns.NsHandle,
+	trunks []L2TrunkParams,
+	l2vnis []L2VNIParams,
+	routerLinks, hostLinks []netlink.Link,
+) error {
+	if len(trunks) == 0 && !hasTrunkDevice(routerLinks) && !hasTrunkHostLeg(hostLinks) {
+		return nil
+	}
+
 	keepTrunkIDs := make(map[string]struct{}, len(trunks))
 	for _, trunk := range trunks {
 		keepTrunkIDs[TrunkID(trunk.Namespace, trunk.Name)] = struct{}{}
@@ -369,38 +402,25 @@ func RemoveNonConfiguredTrunks(targetNS string, trunks []L2TrunkParams, l2vnis [
 
 	desired := desiredTrunkVNIs(keepTrunkIDs, l2vnis)
 
-	ns, err := netns.GetFromPath(targetNS)
-	if err != nil {
-		return fmt.Errorf("RemoveNonConfiguredTrunks: failed to get network namespace %s: %w", targetNS, err)
-	}
-	defer func() {
-		if err := ns.Close(); err != nil {
-			slog.Error("failed to close namespace", "namespace", targetNS, "error", err)
-		}
-	}()
-
 	var errs []error
 	if err := netnamespace.In(ns, func() error {
-		links, err := netlink.LinkList()
-		if err != nil {
-			return fmt.Errorf("listing links: %w", err)
+		if err := removeTrunkDevices(keepTrunkIDs, routerLinks); err != nil {
+			return err
 		}
-		snapshot, err := snapshotWithLinks(ns, links)
+		// Without surviving trunks there is no VLAN or mapping state to
+		// converge, so the bridge VLAN dump is only read when it is needed.
+		if len(keepTrunkIDs) == 0 {
+			return nil
+		}
+		snapshot, err := snapshotWithLinks(ns, routerLinks)
 		if err != nil {
 			return err
 		}
-		if err := removeTrunkDevices(keepTrunkIDs, links); err != nil {
-			return err
-		}
-		return convergeSurvivingTrunks(snapshot, desired, links)
+		return convergeSurvivingTrunks(snapshot, desired, routerLinks)
 	}); err != nil {
 		errs = append(errs, err)
 	}
-	detachIDs, err := trunkHostPortsToDetach(keepTrunkIDs)
-	if err != nil {
-		errs = append(errs, err)
-	}
-	if len(detachIDs) > 0 {
+	if detachIDs := trunkHostPortsToDetach(hostLinks, keepTrunkIDs); len(detachIDs) > 0 {
 		ovsClient := &OVSClient{}
 		defer ovsClient.Close()
 		if err := detachTrunkPortsFromOVSBridges(context.Background(), ovsClient, detachIDs); err != nil {
@@ -417,36 +437,22 @@ func RemoveNonConfiguredTrunks(targetNS string, trunks []L2TrunkParams, l2vnis [
 // own it before setup. Converting an L2VNI between standalone and
 // trunk-attached is a delete-and-recreate (spec.trunk is immutable), so on the
 // reconcile where the new form appears the old device still holds the VNI and
-// the new owner's VNI add would fail.
-func ReclaimVNIs(targetNS string, l2vnis []L2VNIParams) error {
-	owner, trunkVNI := vniOwners(l2vnis)
+// the new owner's VNI add would fail. ns and routerLinks are those of the
+// reconcile caller. Only a trunk device can own a VNI that a configured VNI
+// needs while being the wrong owner, so a node without trunk-attached L2VNIs
+// and without a trunk VXLAN has nothing to reclaim and does no netlink work.
+func ReclaimVNIs(ns netns.NsHandle, routerLinks []netlink.Link, l2vnis []L2VNIParams) error {
+	owner, isTrunkVNI := vniOwners(l2vnis)
+	if !isTrunkVNI && !hasTrunkVXLan(routerLinks) {
+		return nil
+	}
 	if len(owner) == 0 {
 		return nil
 	}
 
-	ns, err := netns.GetFromPath(targetNS)
-	if err != nil {
-		return fmt.Errorf("ReclaimVNIs: failed to get network namespace %s: %w", targetNS, err)
-	}
-	defer func() {
-		if err := ns.Close(); err != nil {
-			slog.Error("failed to close namespace", "namespace", targetNS, "error", err)
-		}
-	}()
-
 	return netnamespace.In(ns, func() error {
-		links, err := netlink.LinkList()
-		if err != nil {
-			return fmt.Errorf("listing links in %s: %w", targetNS, err)
-		}
-		// Only a trunk device can own a VNI that a configured VNI needs while
-		// being the wrong owner, so a node without trunks skips the per-device
-		// VNI filter dumps on every reconcile.
-		if !trunkVNI && !hasTrunkVXLan(links) {
-			return nil
-		}
 		var errs []error
-		for _, link := range links {
+		for _, link := range routerLinks {
 			vxlan, ok := link.(*netlink.Vxlan)
 			if !ok || !vxlan.FlowBased || vxlan.VxlanId != 0 {
 				continue
@@ -681,30 +687,58 @@ func removeTrunkEndpoints(bridge *netlink.Bridge, desired map[uint16]uint32, end
 
 func trunkIDOfLink(link netlink.Link) (string, bool) {
 	name := link.Attrs().Name
+	var prefix string
 	switch link.Type() {
 	case VethLinkType:
-		if id, err := trunkIDFromHostName(name); err == nil {
-			return id, true
-		}
-		if id, err := trunkIDFromPEName(name); err == nil {
-			return id, true
+		switch {
+		case isTrunkDeviceName(name, trunkHostPrefix):
+			prefix = trunkHostPrefix
+		case isTrunkDeviceName(name, trunkPEPrefix):
+			prefix = trunkPEPrefix
+		default:
+			return "", false
 		}
 	case netlinkTypeFor(BridgeLinkType):
-		if id, err := trunkIDFromBridgeName(name); err == nil {
-			return id, true
+		if !isTrunkDeviceName(name, trunkBridgePrefix) {
+			return "", false
 		}
+		prefix = trunkBridgePrefix
 	case VXLanLinkType:
-		if id, err := trunkIDFromVXLanName(name); err == nil {
-			return id, true
+		if !isTrunkDeviceName(name, trunkVXLanPrefix) {
+			return "", false
 		}
+		prefix = trunkVXLanPrefix
+	default:
+		return "", false
 	}
-	return "", false
+	return name[len(prefix):], true
 }
 
 // hasTrunkVXLan reports whether any trunk VXLAN device exists.
 func hasTrunkVXLan(links []netlink.Link) bool {
 	for _, link := range links {
-		if _, err := trunkIDFromVXLanName(link.Attrs().Name); err == nil {
+		if isTrunkDeviceName(link.Attrs().Name, trunkVXLanPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasTrunkDevice reports whether links contain any device named by the trunk
+// scheme, so a node without trunks skips the trunk cleanup passes.
+func hasTrunkDevice(links []netlink.Link) bool {
+	for _, link := range links {
+		if _, owned := trunkIDOfLink(link); owned {
+			return true
+		}
+	}
+	return false
+}
+
+// hasTrunkHostLeg reports whether links contain a trunk host-side veth.
+func hasTrunkHostLeg(links []netlink.Link) bool {
+	for _, link := range links {
+		if isTrunkDeviceName(link.Attrs().Name, trunkHostPrefix) {
 			return true
 		}
 	}
@@ -714,23 +748,20 @@ func hasTrunkVXLan(links []netlink.Link) bool {
 // trunkHostPortsToDetach returns the trunk ids whose host leg exists and is no
 // longer configured. It lets the OVS cleanup run only when a trunk was actually
 // removed: a node without trunks pays no OVS round trip on every reconcile.
-func trunkHostPortsToDetach(keepTrunkIDs map[string]struct{}) (map[string]struct{}, error) {
-	links, err := netlink.LinkList()
-	if err != nil {
-		return nil, fmt.Errorf("listing host links: %w", err)
-	}
+func trunkHostPortsToDetach(hostLinks []netlink.Link, keepTrunkIDs map[string]struct{}) map[string]struct{} {
 	ids := map[string]struct{}{}
-	for _, link := range links {
-		id, err := trunkIDFromHostName(link.Attrs().Name)
-		if err != nil {
+	for _, link := range hostLinks {
+		name := link.Attrs().Name
+		if !isTrunkDeviceName(name, trunkHostPrefix) {
 			continue
 		}
+		id := name[len(trunkHostPrefix):]
 		if _, keep := keepTrunkIDs[id]; keep {
 			continue
 		}
 		ids[id] = struct{}{}
 	}
-	return ids, nil
+	return ids
 }
 
 // detachTrunkPortsFromOVSBridges detaches the host leg of a removed trunk from
