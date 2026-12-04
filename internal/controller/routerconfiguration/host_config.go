@@ -15,7 +15,9 @@ import (
 	"github.com/openperouter/openperouter/internal/hostnetwork"
 	"github.com/openperouter/openperouter/internal/hostnetwork/bridgerefresh"
 	"github.com/openperouter/openperouter/internal/sysctl"
+	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
+	"k8s.io/apimachinery/pkg/util/sets"
 )
 
 type interfacesConfiguration struct {
@@ -97,6 +99,20 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 		return fmt.Errorf("failed to convert config to host configuration: %w", err)
 	}
 
+	// Fail closed before the legacy purge deletes the devices currently carrying
+	// traffic: on a kernel without VNI filtering the migration cannot complete.
+	configuredPorts := configuredVXLanPorts(hostConfig)
+	if len(configuredPorts) > 0 {
+		if err := hostnetwork.EnsureVniFilterSupport(ns); err != nil {
+			return &openpeerrors.ResourceError{Obj: v1alpha1.FailedResource{
+				Kind:    openpeerrors.KindUnderlay,
+				Name:    config.Underlays[0].Name,
+				Reason:  v1alpha1.FailedResourceReasonValidationFailed,
+				Message: err.Error(),
+			}}
+		}
+	}
+
 	// This must run before underlay interfaces are added to the namespace.
 	if err := ensureSysctlsForConfig(ctx, config, ns); err != nil {
 		return err
@@ -121,7 +137,24 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 	for i := range hostConfig.L3VNIs {
 		hostConfig.L3VNIs[i].RouterMAC = routerMAC
 	}
-	vnisToKeep, resourceErrors := setupVNIs(ctx, ns, ovsClient, hostConfig)
+
+	// The purge and the new external devices cannot share a UDP port, so every
+	// legacy device must go before setupVNIs creates the first external one.
+	if err := hostnetwork.PurgeLegacyVXLans(ns, configuredPorts); err != nil {
+		return fmt.Errorf("failed to purge legacy VXLAN devices: %w", err)
+	}
+
+	hostLinks, err := netlink.LinkList()
+	if err != nil {
+		return fmt.Errorf("failed to list host links: %w", err)
+	}
+
+	routerLinks, err := hostnetwork.LinksInNamespace(ns)
+	if err != nil {
+		return fmt.Errorf("failed to list router links: %w", err)
+	}
+
+	vnisToKeep, resourceErrors := setupVNIs(ctx, ns, ovsClient, routerLinks, hostConfig)
 	slog.InfoContext(ctx, "setting up passthrough")
 	if hostConfig.L3Passthrough != nil {
 		if err := hostnetwork.SetupPassthroughInNamespace(ctx, ns, *hostConfig.L3Passthrough); err != nil {
@@ -145,19 +178,20 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 	}
 
 	slog.InfoContext(ctx, "removing deleted vnis")
-	if err := hostnetwork.RemoveNonConfiguredVNIsInNamespace(ns, ovsClient, configuredVNIs); err != nil {
+	if err := hostnetwork.RemoveNonConfiguredVNIsFromLinks(
+		ovsClient, ns, configuredVNIs, hostLinks, routerLinks); err != nil {
 		return errors.Join(append(resourceErrors, fmt.Errorf("failed to remove deleted vnis: %w", err))...)
 	}
 	bridgerefresh.StopForRemovedVNIs(vnisToKeep.l2VNIs)
 
 	slog.InfoContext(ctx, "removing deleted l3vpns")
-	if err := hostnetwork.RemoveNonConfiguredL3VPNs(vnisToKeep.l3VPNs); err != nil {
+	if err := hostnetwork.RemoveNonConfiguredL3VPNsFromLinks(vnisToKeep.l3VPNs, hostLinks); err != nil {
 		return errors.Join(append(resourceErrors, fmt.Errorf("failed to remove deleted l3vpns: %w", err))...)
 	}
 
 	slog.InfoContext(ctx, "removing deleted vrfs")
-	if err := hostnetwork.RemoveNonConfiguredVRFsInNamespace(ns,
-		configuredVRFs); err != nil {
+	if err := hostnetwork.RemoveNonConfiguredVRFsFromLinks(
+		ns, routerLinks, configuredVRFs); err != nil {
 		return errors.Join(append(resourceErrors, fmt.Errorf("failed to remove deleted vrfs: %w", err))...)
 	}
 
@@ -170,19 +204,21 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 }
 
 // setupVNIs sets up every VNI of the datapath reconcile cycle in the router
-// namespace handle ns. The underlay MTU and the VTEP loopback are node-wide, so
-// it resolves them once for the whole reconcile cycle.
+// namespace handle ns, using the router links the caller already listed. The
+// underlay MTU and the VTEP loopback are node-wide, so it resolves them once for
+// the whole reconcile cycle.
 func setupVNIs(
 	ctx context.Context,
 	ns netns.NsHandle,
 	ovsClient *hostnetwork.OVSClient,
+	routerLinks []netlink.Link,
 	hostConfig conversion.HostConfigData,
 ) (vnis, []error) {
 	if len(hostConfig.L3VNIs) == 0 && len(hostConfig.L3VPNs) == 0 && len(hostConfig.L2VNIs) == 0 {
 		return vnis{}, nil
 	}
 
-	configurator, err := hostnetwork.NewVNIConfigurator(ns, ovsClient)
+	configurator, err := hostnetwork.NewVNIConfigurator(ns, ovsClient, routerLinks)
 	if err != nil {
 		configuratorErr := fmt.Errorf("%w: %w", openpeerrors.ErrTransient, err)
 		return vnisFromHostConfig(hostConfig), errorsForVNIs(hostConfig, configuratorErr)
@@ -199,6 +235,26 @@ func setupVNIs(
 		l3VPNs: configuredL3VPNs,
 		l2VNIs: configuredL2VNIs,
 	}, slices.Concat(l3VNIErrors, l3VPNErrors, l2VNIErrors)
+}
+
+// configuredVXLanPorts returns every UDP port the node's VNIs use. VXLanPort
+// is per-resource, so a node can legitimately use several, and the legacy purge
+// must cover all of them.
+func configuredVXLanPorts(hostConfig conversion.HostConfigData) []int32 {
+	ports := sets.New[int32]()
+	for _, vni := range hostConfig.L3VNIs {
+		if vni.VXLanPort != nil {
+			ports.Insert(*vni.VXLanPort)
+		}
+	}
+	for _, vni := range hostConfig.L2VNIs {
+		if vni.VXLanPort != nil {
+			ports.Insert(*vni.VXLanPort)
+		}
+	}
+	result := ports.UnsortedList()
+	slices.Sort(result)
+	return result
 }
 
 // vnisFromHostConfig returns every VNI of the host configuration, so a failure
