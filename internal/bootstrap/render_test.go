@@ -14,7 +14,7 @@ import (
 var update = flag.Bool("update", false, "update golden files")
 
 func TestRenderGolden(t *testing.T) {
-	for _, fixture := range []string{"minimal", "customized"} {
+	for _, fixture := range []string{"minimal", "customized", "grout-production", "grout-tap"} {
 		t.Run(fixture, func(t *testing.T) {
 			g := NewWithT(t)
 			files := renderFixture(t, fixture)
@@ -37,16 +37,15 @@ func TestRenderFRRDaemons(t *testing.T) {
 	g := NewWithT(t)
 	files := renderFixture(t, "minimal")
 	g.Expect(fileContent(t, files, "frr.container")).To(ContainSubstring("Volume=" + frrDaemonsPath + ":/etc/frr/daemons:ro,z"))
-	g.Expect(fileContent(t, files, "daemons")).To(Equal(string(frrDaemons)))
 }
 
-// TestFRRDaemonsMatchesImage keeps the embedded file in sync with
+// TestFRRDaemonsMatchesImage keeps the kernel render in sync with
 // the daemons file baked into the router image.
 func TestFRRDaemonsMatchesImage(t *testing.T) {
 	g := NewWithT(t)
 	image, err := os.ReadFile("../../systemdmode/frrconfig/daemons")
 	g.Expect(err).To(Succeed())
-	g.Expect(string(frrDaemons)).To(Equal(string(image)))
+	g.Expect(fileContent(t, renderFixture(t, "minimal"), "daemons")).To(Equal(string(image)))
 }
 
 func renderFixture(t *testing.T, name string) []File {
@@ -79,4 +78,42 @@ func openTestRoot(t *testing.T, path string) *os.Root {
 	g.Expect(err).To(Succeed())
 	t.Cleanup(func() { g.Expect(root.Close()).To(Succeed()) })
 	return root
+}
+
+func TestRenderGroutUnderlayAndTestMode(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		wants    []string
+		omits    []string
+	}{
+		{
+			name:     "production TAP",
+			settings: "tapUnderlay: true",
+			wants:    []string{"Volume=/dev/hugepages:/dev/hugepages"},
+			omits:    []string{"--test-mode", "Volume=/dev/vfio", "GROUT_FIB4_ALGORITHM"},
+		},
+		{
+			name:     "test mode with PCI",
+			settings: "testMode: true",
+			wants:    []string{"--test-mode", "Volume=/dev/vfio:/dev/vfio", "GROUT_FIB4_ALGORITHM=DUMMY"},
+			omits:    []string{"Volume=/dev/hugepages", "Requires=dev-hugepages.mount"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			cfg, err := ParseConfig([]byte(bootConfig("datapath: grout\ngrout:\n  " + tt.settings)))
+			g.Expect(err).To(Succeed())
+			files, err := Render(cfg)
+			g.Expect(err).To(Succeed())
+			grout := fileContent(t, files, "grout.container")
+			for _, setting := range tt.wants {
+				g.Expect(grout).To(ContainSubstring(setting))
+			}
+			for _, setting := range tt.omits {
+				g.Expect(grout).NotTo(ContainSubstring(setting))
+			}
+		})
+	}
 }
