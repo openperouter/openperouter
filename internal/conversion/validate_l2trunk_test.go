@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/openperouter/openperouter/api/v1alpha1"
@@ -105,45 +104,6 @@ func TestFilterValidL2TrunksUnion(t *testing.T) {
 	}
 }
 
-func TestValidateL2TrunksForNodes(t *testing.T) {
-	nodes := []corev1.Node{
-		{ObjectMeta: metav1.ObjectMeta{Name: "node1", Labels: map[string]string{"name": "node1"}}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "node2", Labels: map[string]string{"name": "node2"}}},
-	}
-
-	tests := []struct {
-		name    string
-		trunks  []v1alpha1.L2Trunk
-		wantErr string
-	}{
-		{
-			name: "same VF on different nodes",
-			trunks: []v1alpha1.L2Trunk{
-				onNode(sriovTrunk("a", "enp1s0", 1), "node1"),
-				onNode(sriovTrunk("b", "enp1s0", 1), "node2"),
-			},
-		},
-		{
-			name: "same PF on the same node",
-			trunks: []v1alpha1.L2Trunk{
-				onNode(sriovTrunk("a", "enp1s0", 1), "node1"),
-				sriovTrunk("b", "enp1s0", 2),
-			},
-			wantErr: `invalid l2trunks for node "node1": L2Trunk/b: PF enp1s0 is already used by L2Trunk a`,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateL2TrunksForNodes(nodes, tt.trunks)
-			if tt.wantErr == "" {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorContains(t, err, tt.wantErr)
-		})
-	}
-}
-
 func TestDatapathValidatorsL2Trunks(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -222,11 +182,6 @@ func sriovTrunk(name, pfName string, vfIndex int32) v1alpha1.L2Trunk {
 			SRIOV: &v1alpha1.SRIOVTrunkConfig{PFName: pfName, VFIndex: new(vfIndex)},
 		},
 	}
-}
-
-func onNode(trunk v1alpha1.L2Trunk, node string) v1alpha1.L2Trunk {
-	trunk.Spec.NodeSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"name": node}}
-	return trunk
 }
 
 func trunkL2VNI(name string, vni int32, trunk string, tag int32) v1alpha1.L2VNI {

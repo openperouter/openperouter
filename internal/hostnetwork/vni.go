@@ -269,7 +269,7 @@ func (c *VNIConfigurator) SetupL2VNI(ctx context.Context, params L2VNIParams) er
 	}
 
 	if params.HostMaster != nil {
-		if err := SetupHostMaster(ctx, c.ovsClient, params.HostMaster, params.VNI, hostVeth); err != nil {
+		if err := SetupHostMaster(ctx, c.ovsClient, params.HostMaster, HostBridgeName(params.VNI), hostVeth); err != nil {
 			return err
 		}
 	}
@@ -314,21 +314,22 @@ func (c *VNIConfigurator) setupL2VNIRouterSide(params L2VNIParams, vethName stri
 	return c.configureL2GatewayEndpoint(endpoint, bridge, internalVLANID, params)
 }
 
-// SetupHostMaster attaches a host leg to its configured host master. vni only
-// names an auto-created managed bridge; trunks pass 0.
-func SetupHostMaster(ctx context.Context, ovsClient *OVSClient, bridgeConfig *HostMaster, vni int32,
+// SetupHostMaster attaches a host leg to its configured host master.
+// managedBridgeName names the bridge created when the master is auto-created;
+// it is unused for an external master.
+func SetupHostMaster(ctx context.Context, ovsClient *OVSClient, bridgeConfig *HostMaster, managedBridgeName string,
 	hostVeth netlink.Link) error {
 	switch bridgeConfig.Type {
 	case OVSBridgeLinkType:
 		lowerDeviceName := ptr.Deref(bridgeConfig.Name, "")
 		if ptr.Deref(bridgeConfig.AutoCreate, false) {
-			lowerDeviceName = hostBridgeName(vni)
+			lowerDeviceName = managedBridgeName
 		}
 		if err := ensureOVSBridgeAndAttach(ctx, ovsClient, lowerDeviceName, hostVeth.Attrs().Name); err != nil {
 			return fmt.Errorf("failed to ensure OVS bridge %s and attach %s: %w", lowerDeviceName, hostVeth.Attrs().Name, err)
 		}
 	case BridgeLinkType:
-		master, err := hostMaster(vni, *bridgeConfig)
+		master, err := hostMaster(managedBridgeName, *bridgeConfig)
 		if err != nil {
 			return fmt.Errorf("failed to get host master: %w", err)
 		}
@@ -832,7 +833,7 @@ func detachPortsFromBridge(ctx context.Context, ovs libovsclient.Client, bridge 
 	return true, nil
 }
 
-func hostMaster(vni int32, m HostMaster) (netlink.Link, error) {
+func hostMaster(managedBridgeName string, m HostMaster) (netlink.Link, error) {
 	if !ptr.Deref(m.AutoCreate, false) {
 		name := ptr.Deref(m.Name, "")
 		hostMaster, err := netlink.LinkByName(name)
@@ -841,9 +842,9 @@ func hostMaster(vni int32, m HostMaster) (netlink.Link, error) {
 		}
 		return hostMaster, nil
 	}
-	bridge, err := createHostBridge(vni)
+	bridge, err := createHostBridge(managedBridgeName)
 	if err != nil {
-		return nil, fmt.Errorf("getHostMaster: failed to create host bridge %d: %w", vni, err)
+		return nil, fmt.Errorf("getHostMaster: failed to create host bridge %s: %w", managedBridgeName, err)
 	}
 	return bridge, nil
 }

@@ -31,6 +31,11 @@ var ErrTransient = errors.New("transient host failure")
 // These are reported in status.failedResources via CollectFailures.
 type ResourceError struct {
 	Obj v1alpha1.FailedResource
+	// Dependency names the resource whose absence caused this failure. It is
+	// in-memory only: CollectFailures reports Obj, so the status schema is
+	// unchanged. It lets callers react to the dependency kind without parsing
+	// Obj.Message.
+	Dependency *v1alpha1.FailedResource
 }
 
 // Error implements the error interface so ResourceError can be used with errors.Join.
@@ -49,6 +54,20 @@ func CollectFailures(err error) []v1alpha1.FailedResource {
 			}
 			out = append(out, failure)
 		}
+	}
+	return out
+}
+
+// DependencyFailures returns the resources whose failure was caused by a
+// missing dependency of dependencyKind, in the order the errors were joined.
+func DependencyFailures(err error, dependencyKind v1alpha1.FailedResourceKind) []v1alpha1.FailedResource {
+	var out []v1alpha1.FailedResource
+	for _, e := range unwrapAll(err) {
+		ve, ok := e.(*ResourceError)
+		if !ok || ve.Dependency == nil || ve.Dependency.Kind != dependencyKind {
+			continue
+		}
+		out = append(out, ve.Obj)
 	}
 	return out
 }

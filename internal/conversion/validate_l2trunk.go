@@ -8,29 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
-
 	"github.com/openperouter/openperouter/api/v1alpha1"
 	openpeerrors "github.com/openperouter/openperouter/internal/errors"
-	"github.com/openperouter/openperouter/internal/filter"
 )
-
-// ValidateL2TrunksForNodes validates, for each node, the L2Trunks applying to
-// it.
-func ValidateL2TrunksForNodes(nodes []corev1.Node, l2trunks []v1alpha1.L2Trunk) error {
-	var errs []error
-	for _, node := range nodes {
-		filtered, err := filter.L2TrunksForNode(&node, l2trunks)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("failed to filter l2trunks for node %q: %w", node.Name, err))
-			continue
-		}
-		if _, err := FilterValidL2Trunks(filtered); err != nil {
-			errs = append(errs, fmt.Errorf("invalid l2trunks for node %q: %w", node.Name, err))
-		}
-	}
-	return errors.Join(errs...)
-}
 
 // filterL2TrunksSRIOVUniquePF drops the SR-IOV trunks selecting a PF already
 // selected by an earlier trunk. The trunk VF carries the tagged frames of

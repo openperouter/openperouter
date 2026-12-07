@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
-	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -345,20 +344,20 @@ func (r *PERouterReconciler) emitTrunkDependencyEvents(config conversion.APIConf
 	if err == nil || r.Recorder == nil {
 		return
 	}
-	for _, failure := range openpeerrors.CollectFailures(err) {
-		if failure.Kind != openpeerrors.KindL2VNI ||
-			failure.Reason != v1alpha1.FailedResourceReasonDependencyFailed ||
-			!strings.HasPrefix(failure.Message, missingTrunkMessagePrefix) {
+	l2vnisByName := make(map[string]*v1alpha1.L2VNI, len(config.L2VNIs))
+	for i := range config.L2VNIs {
+		l2vnisByName[config.L2VNIs[i].Name] = &config.L2VNIs[i]
+	}
+	for _, failure := range openpeerrors.DependencyFailures(err, openpeerrors.KindL2Trunk) {
+		if failure.Kind != openpeerrors.KindL2VNI {
 			continue
 		}
-		for i := range config.L2VNIs {
-			l2vni := &config.L2VNIs[i]
-			if l2vni.Name != failure.Name {
-				continue
-			}
-			r.Recorder.Eventf(l2vni, nil, v1.EventTypeWarning, "TrunkUnavailable", "Reconcile",
-				"dataplane torn down: %s", failure.Message)
+		l2vni, ok := l2vnisByName[failure.Name]
+		if !ok {
+			continue
 		}
+		r.Recorder.Eventf(l2vni, nil, v1.EventTypeWarning, "TrunkUnavailable", "Reconcile",
+			"dataplane torn down: %s", failure.Message)
 	}
 }
 

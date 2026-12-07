@@ -12,10 +12,9 @@ import (
 	"github.com/vishvananda/netlink"
 )
 
-// createHostBridge creates a bridge on the host namespace named after the
-// provided vni. If the bridge already exists, it will return the existing one.
-func createHostBridge(vni int32) (netlink.Link, error) {
-	name := hostBridgeName(vni)
+// createHostBridge creates the named bridge on the host namespace. If the
+// bridge already exists, it returns the existing one.
+func createHostBridge(name string) (netlink.Link, error) {
 	_, err := netlink.LinkByName(name)
 	// link does not exist, let's create it
 	if errors.As(err, &netlink.LinkNotFoundError{}) {
@@ -38,7 +37,8 @@ func createHostBridge(vni int32) (netlink.Link, error) {
 
 const hostBridgePrefix = "br-hs-"
 
-func hostBridgeName(vni int32) string {
+// HostBridgeName returns the name of the managed host bridge for vni.
+func HostBridgeName(vni int32) string {
 	return fmt.Sprintf("%s%d", hostBridgePrefix, vni)
 }
 

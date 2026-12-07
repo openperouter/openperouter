@@ -145,10 +145,6 @@ func objectKey(o client.Object) string {
 	return client.ObjectKeyFromObject(o).String()
 }
 
-// missingTrunkMessagePrefix starts the message of an L2VNI dependency failure
-// caused by an L2Trunk that is absent for this node.
-const missingTrunkMessagePrefix = "referenced L2Trunk "
-
 // filterL2VNIsWithMissingTrunk reports and removes L2VNIs whose referenced
 // L2Trunk was filtered out or does not exist for this node. Resources may be
 // created in any order, so this is a reconciliation concern, not a filter of
@@ -236,5 +232,6 @@ func missingDependencyError(l2vniName string, kind v1alpha1.FailedResourceKind, 
 			Reason:  v1alpha1.FailedResourceReasonDependencyFailed,
 			Message: fmt.Sprintf("referenced %s %q not found", kind, dependencyName),
 		},
+		Dependency: &v1alpha1.FailedResource{Kind: kind, Name: dependencyName},
 	}
 }

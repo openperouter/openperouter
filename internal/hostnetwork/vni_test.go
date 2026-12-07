@@ -1102,7 +1102,7 @@ func validateL2HostLeg(g Gomega, params L2VNIParams) {
 
 	hostMasterName := ptr.Deref(params.HostMaster.Name, "")
 	if ptr.Deref(params.HostMaster.AutoCreate, false) {
-		hostMasterName = hostBridgeName(params.VNI)
+		hostMasterName = HostBridgeName(params.VNI)
 	}
 
 	switch params.HostMaster.Type {
@@ -1357,7 +1357,7 @@ func checkHostBridgedeleted(g Gomega, params L2VNIParams) {
 	g.Expect(params.HostMaster).ToNot(BeNil())
 	g.Expect(ptr.Deref(params.HostMaster.AutoCreate, false)).To(BeTrue())
 
-	hostBridge := hostBridgeName(params.VNI)
+	hostBridge := HostBridgeName(params.VNI)
 	_, err := netlink.LinkByName(hostBridge)
 	g.Expect(errors.As(err, &netlink.LinkNotFoundError{})).To(BeTrue(), "host bridge not deleted", hostBridge, err)
 }

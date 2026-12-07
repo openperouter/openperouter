@@ -147,7 +147,9 @@ func (c *VNIConfigurator) SetupL2Trunk(ctx context.Context, params L2TrunkParams
 		return err
 	}
 	if params.HostMaster != nil {
-		if err := SetupHostMaster(ctx, c.ovsClient, params.HostMaster, 0, hostVeth); err != nil {
+		// Validation requires an External master for trunks, so no bridge is
+		// auto-created and the managed bridge name is unused.
+		if err := SetupHostMaster(ctx, c.ovsClient, params.HostMaster, "", hostVeth); err != nil {
 			return err
 		}
 	}
