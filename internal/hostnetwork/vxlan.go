@@ -73,42 +73,47 @@ func EnsureVniFilterSupport(targetNS string) error {
 }
 
 // PurgeLegacyVXLans deletes the traditional per-VNI VXLAN devices that
-// pre-date the VLAN-aware model. A traditional device and an external
+// pre-date the VLAN-aware model from ns. A traditional device and an external
 // vnifilter device cannot share a UDP port in one network namespace, so every
 // legacy device on a configured port must go before any external device is
-// brought up.
-func PurgeLegacyVXLans(targetNS string, ports []int32) error {
-	if len(ports) == 0 {
-		return nil
-	}
+// brought up. It returns the namespace's links with the deleted devices
+// removed, so the caller can reuse the listing.
+func PurgeLegacyVXLans(ns netns.NsHandle, ports []int32) ([]netlink.Link, error) {
 	configuredPorts := make(map[int32]struct{}, len(ports))
 	for _, port := range ports {
 		configuredPorts[port] = struct{}{}
 	}
 
-	ns, err := netns.GetFromPath(targetNS)
-	if err != nil {
-		return fmt.Errorf("PurgeLegacyVXLans: failed to get network namespace %s: %w", targetNS, err)
-	}
-	defer func() {
-		if err := ns.Close(); err != nil {
-			slog.Error("failed to close namespace", "namespace", targetNS, "error", err)
-		}
-	}()
-
-	return netnamespace.In(ns, func() error {
-		links, err := netlink.LinkList()
+	var links []netlink.Link
+	var purgeErr error
+	err := netnamespace.In(ns, func() error {
+		var err error
+		links, err = netlink.LinkList()
 		if err != nil {
-			return fmt.Errorf("listing links in %s: %w", targetNS, err)
+			return fmt.Errorf("listing links: %w", err)
 		}
+		if len(ports) == 0 {
+			return nil
+		}
+		remaining := links[:0]
 		var errs []error
 		for _, link := range links {
-			if err := purgeLegacyVXLan(link, configuredPorts); err != nil {
+			deleted, err := purgeLegacyVXLan(link, configuredPorts)
+			if err != nil {
 				errs = append(errs, err)
 			}
+			if !deleted {
+				remaining = append(remaining, link)
+			}
 		}
-		return errors.Join(errs...)
+		links = remaining
+		purgeErr = errors.Join(errs...)
+		return nil
 	})
+	if err != nil {
+		return nil, fmt.Errorf("PurgeLegacyVXLans: %w", err)
+	}
+	return links, purgeErr
 }
 
 // checkVXLanConfigured reports why an existing VXLAN must be replaced. An
@@ -156,33 +161,33 @@ func vniFromVXLanName(name string) (int32, error) {
 }
 
 // purgeLegacyVXLan deletes link when it is a legacy per-VNI VXLAN on a
-// configured port. Links that are not legacy VXLANs, and devices whose names
-// are not canonical VNIs, are ignored.
-func purgeLegacyVXLan(link netlink.Link, configuredPorts map[int32]struct{}) error {
+// configured port, and reports whether it deleted it. Links that are not
+// legacy VXLANs, and devices whose names are not canonical VNIs, are ignored.
+func purgeLegacyVXLan(link netlink.Link, configuredPorts map[int32]struct{}) (bool, error) {
 	vxlan, ok := link.(*netlink.Vxlan)
 	if !ok {
-		return nil
+		return false, nil
 	}
 	if _, configured := configuredPorts[int32(vxlan.Port)]; !configured {
-		return nil
+		return false, nil
 	}
 	vni, canonical := canonicalVNIFromVXLanName(vxlan.Name)
 	if !canonical {
-		return nil
+		return false, nil
 	}
 	// External devices have no fixed VNI and are already migrated.
 	if vxlan.FlowBased && vxlan.VxlanId == 0 {
-		return nil
+		return false, nil
 	}
 	if vxlan.VxlanId != int(vni) {
-		return nil
+		return false, nil
 	}
 	slog.Info("purging legacy VXLAN device", "device", vxlan.Name, "port", vxlan.Port,
 		"reason", "device does not use external VNI filtering")
 	if err := netlink.LinkDel(link); err != nil && !errors.Is(err, unix.ENODEV) {
-		return fmt.Errorf("deleting legacy VXLAN %s: %w", vxlan.Name, err)
+		return false, fmt.Errorf("deleting legacy VXLAN %s: %w", vxlan.Name, err)
 	}
-	return nil
+	return true, nil
 }
 
 // checkVniFilterEnabled verifies the kernel actually enabled VNI filtering on a

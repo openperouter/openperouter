@@ -51,7 +51,8 @@ var _ = Describe("VXLAN capability probe and legacy purge", func() {
 		addLegacyVXLAN("vni100", 100, 4789)
 		addExternalVXLAN("vni200", 4789)
 
-		Expect(PurgeLegacyVXLans("/var/run/netns/"+nsName, []int32{4789})).To(Succeed())
+		_, err := PurgeLegacyVXLans(ns, []int32{4789})
+		Expect(err).NotTo(HaveOccurred())
 
 		Expect(netnamespace.In(ns, func() error {
 			_, err := netlink.LinkByName("vni100")
@@ -65,7 +66,8 @@ var _ = Describe("VXLAN capability probe and legacy purge", func() {
 	It("ignores a legacy VXLAN on an unconfigured port", func() {
 		addLegacyVXLAN("vni300", 300, 4790)
 
-		Expect(PurgeLegacyVXLans("/var/run/netns/"+nsName, []int32{4789})).To(Succeed())
+		_, err := PurgeLegacyVXLans(ns, []int32{4789})
+		Expect(err).NotTo(HaveOccurred())
 
 		Expect(netnamespace.In(ns, func() error {
 			_, err := netlink.LinkByName("vni300")
@@ -78,7 +80,8 @@ var _ = Describe("VXLAN capability probe and legacy purge", func() {
 		addLegacyVXLAN("vni100x", 100, 4789)
 		addLegacyVXLAN("vni007", 7, 4789)
 
-		Expect(PurgeLegacyVXLans("/var/run/netns/"+nsName, []int32{4789})).To(Succeed())
+		_, err := PurgeLegacyVXLans(ns, []int32{4789})
+		Expect(err).NotTo(HaveOccurred())
 
 		Expect(netnamespace.In(ns, func() error {
 			for _, name := range []string{"vni100x", "vni007"} {
