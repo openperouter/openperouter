@@ -47,10 +47,6 @@ func (k *KernelDatapathConfigurator) InterfaceNameForFRR(name string) string {
 }
 
 func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config interfacesConfiguration) error { // nolint:gocognit
-	routerMAC, err := hostnetwork.RouterMACForNode(k.RouterMACPrefix, config.nodeIndex)
-	if err != nil {
-		return fmt.Errorf("failed to generate router MAC: %w", err)
-	}
 	ovsClient := &hostnetwork.OVSClient{}
 	defer ovsClient.Close()
 
@@ -80,21 +76,9 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 
 	slog.InfoContext(ctx, "configure interface start", "namespace", config.targetNamespace)
 	defer slog.InfoContext(ctx, "configure interface end", "namespace", config.targetNamespace)
-	apiConfig := conversion.APIConfigData{
-		Underlays:     config.Underlays,
-		L3VNIs:        config.L3VNIs,
-		L2VNIs:        config.L2VNIs,
-		L3VPNs:        config.L3VPNs,
-		L3Passthrough: config.L3Passthrough,
-	}
-	hostConfig, err := conversion.APItoHostConfig(
-		config.nodeIndex,
-		config.targetNamespace,
-		currentUnderlayIfaces,
-		apiConfig,
-	)
+	hostConfig, err := hostConfigForInterfaces(config, k.RouterMACPrefix, currentUnderlayIfaces)
 	if err != nil {
-		return fmt.Errorf("failed to convert config to host configuration: %w", err)
+		return err
 	}
 
 	// This must run before underlay interfaces are added to the namespace.
@@ -118,9 +102,6 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 		return fmt.Errorf("failed to setup underlay: %w", err)
 	}
 
-	for i := range hostConfig.L3VNIs {
-		hostConfig.L3VNIs[i].RouterMAC = routerMAC
-	}
 	vnisToKeep, resourceErrors := setupVNIs(ctx, ns, ovsClient, hostConfig)
 	slog.InfoContext(ctx, "setting up passthrough")
 	if hostConfig.L3Passthrough != nil {
@@ -167,6 +148,31 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 		}
 	}
 	return errors.Join(resourceErrors...)
+}
+
+func hostConfigForInterfaces(
+	config interfacesConfiguration,
+	routerMACPrefix string,
+	currentUnderlayIfaces []hostnetwork.UnderlayInterface,
+) (conversion.HostConfigData, error) {
+	hostConfig, err := conversion.APItoHostConfig(
+		config.nodeIndex,
+		routerMACPrefix,
+		config.targetNamespace,
+		currentUnderlayIfaces,
+		conversion.APIConfigData{
+			Underlays:     config.Underlays,
+			L3VNIs:        config.L3VNIs,
+			L2VNIs:        config.L2VNIs,
+			L2Trunks:      config.L2Trunks,
+			L3VPNs:        config.L3VPNs,
+			L3Passthrough: config.L3Passthrough,
+		},
+	)
+	if err != nil {
+		return conversion.HostConfigData{}, fmt.Errorf("failed to convert config to host configuration: %w", err)
+	}
+	return hostConfig, nil
 }
 
 // setupVNIs sets up every VNI of the datapath reconcile cycle in the router

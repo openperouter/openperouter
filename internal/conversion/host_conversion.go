@@ -33,6 +33,7 @@ type tunnelVtepIPs struct {
 
 func APItoHostConfig(
 	nodeIndex int,
+	routerMACPrefix string,
 	targetNS string,
 	currentUnderlayIfaces []hostnetwork.UnderlayInterface,
 	apiConfig APIConfigData,
@@ -111,6 +112,7 @@ func APItoHostConfig(
 		vtepIPs,
 		targetNS,
 		nodeIndex,
+		routerMACPrefix,
 		tunnelOverheads.forL3VNIs)
 	if err != nil {
 		return HostConfigData{}, fmt.Errorf("failed to translate L3VNIs to host, err: %w", err)
@@ -255,11 +257,12 @@ func l3vnisToHost(
 	vtepIPs tunnelVtepIPs,
 	targetNS string,
 	nodeIndex int,
+	routerMACPrefix string,
 	tunnelOverheads map[string]int,
 ) ([]hostnetwork.L3VNIParams, error) {
 	hostL3VNIs := []hostnetwork.L3VNIParams{}
 	for _, l3vni := range l3vnis {
-		hostL3VNI, err := l3vniToHost(l3vni, vtepIPs, targetNS, nodeIndex, tunnelOverheads)
+		hostL3VNI, err := l3vniToHost(l3vni, vtepIPs, targetNS, nodeIndex, routerMACPrefix, tunnelOverheads)
 		if err != nil {
 			return nil, fmt.Errorf("failed to translate L3VNI %s, err: %w", l3vni.Name, err)
 		}
@@ -273,6 +276,7 @@ func l3vniToHost(
 	vtepIPs tunnelVtepIPs,
 	targetNS string,
 	nodeIndex int,
+	routerMACPrefix string,
 	tunnelOverheads map[string]int,
 ) (hostnetwork.L3VNIParams, error) {
 	vtepIP, found := vtepIPs.forL3VNIs[l3vni.Name]
@@ -286,8 +290,16 @@ func l3vniToHost(
 			l3vni.Name, tunnelOverheads)
 	}
 
+	// A node's L3VNIs all advertise the same router MAC: Cisco NX-OS leaves a VNI
+	// unreachable when a VTEP advertises several router MACs.
+	routerMAC, err := hostnetwork.RouterMACForNode(routerMACPrefix, nodeIndex)
+	if err != nil {
+		return hostnetwork.L3VNIParams{}, fmt.Errorf("failed to determine router MAC: %w", err)
+	}
+
 	hostL3VNI := hostnetwork.L3VNIParams{
-		Name: l3vni.Name,
+		Name:      l3vni.Name,
+		RouterMAC: routerMAC,
 		VNIParams: hostnetwork.VNIParams{
 			VRF:            l3vni.Spec.VRF,
 			TargetNS:       targetNS,
