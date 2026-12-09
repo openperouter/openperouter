@@ -46,7 +46,7 @@ var _ = Describe("Registry", func() {
 			Expect(ActiveCount()).To(Equal(1))
 		})
 
-		It("should replace existing refresher for same VNI", func() {
+		It("should keep the running refresher when only unused parameters change", func() {
 			createTestBridge(testNSPath(), "br-pe-201")
 			addIPToBridge(testNSPath(), "br-pe-201", "192.168.1.1/24")
 
@@ -58,14 +58,35 @@ var _ = Describe("Registry", func() {
 				L2GatewayIPs: []string{"192.168.1.1/24"},
 			}
 
-			err := StartForVNI(context.Background(), params)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(ActiveCount()).To(Equal(1))
+			Expect(StartForVNI(context.Background(), params)).To(Succeed())
+			running := activeRefreshers[201]
 
-			// Start again with different gateway IP - should replace
 			params.L2GatewayIPs = []string{"192.168.2.1/24"}
-			err = StartForVNI(context.Background(), params)
-			Expect(err).NotTo(HaveOccurred())
+			Expect(StartForVNI(context.Background(), params)).To(Succeed())
+			Expect(activeRefreshers[201]).To(BeIdenticalTo(running))
+			Expect(ActiveCount()).To(Equal(1))
+		})
+
+		It("should replace the refresher when the target namespace changes", func() {
+			const otherNSName = "registrytest-other"
+			createTestBridge(testNSPath(), "br-pe-202")
+			otherNS := createTestNS(otherNSName)
+			DeferCleanup(cleanTest, otherNSName)
+			DeferCleanup(func() { Expect(otherNS.Close()).To(Succeed()) })
+
+			params := hostnetwork.L2VNIParams{
+				VNIParams: hostnetwork.VNIParams{
+					VNI:      202,
+					TargetNS: testNSPath(),
+				},
+			}
+
+			Expect(StartForVNI(context.Background(), params)).To(Succeed())
+			running := activeRefreshers[202]
+
+			params.TargetNS = fmt.Sprintf("/var/run/netns/%s", otherNSName)
+			Expect(StartForVNI(context.Background(), params)).To(Succeed())
+			Expect(activeRefreshers[202]).NotTo(BeIdenticalTo(running))
 			Expect(ActiveCount()).To(Equal(1))
 		})
 
