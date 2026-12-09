@@ -51,11 +51,6 @@ func (g *GroutDatapathConfigurator) InterfaceNameForFRR(name string) string {
 }
 
 func (g *GroutDatapathConfigurator) Configure(ctx context.Context, config interfacesConfiguration) error {
-	routerMAC, err := hostnetwork.RouterMACForNode(g.RouterMACPrefix, config.nodeIndex)
-	if err != nil {
-		return fmt.Errorf("failed to generate router MAC: %w", err)
-	}
-
 	groutClient := grout.NewClient(g.groutSocketPath)
 
 	ovsClient := &hostnetwork.OVSClient{}
@@ -75,22 +70,10 @@ func (g *GroutDatapathConfigurator) Configure(ctx context.Context, config interf
 
 	slog.InfoContext(ctx, "configure interface start", "namespace", config.targetNamespace)
 	defer slog.InfoContext(ctx, "configure interface end", "namespace", config.targetNamespace)
-	apiConfig := conversion.APIConfigData{
-		Underlays:     config.Underlays,
-		L3VNIs:        config.L3VNIs,
-		L2VNIs:        config.L2VNIs,
-		L3VPNs:        config.L3VPNs,
-		L2Trunks:      config.L2Trunks,
-		L3Passthrough: config.L3Passthrough,
-	}
-	hostConfig, err := conversion.APItoHostConfig(
-		config.nodeIndex,
-		config.targetNamespace,
-		currentUnderlayIfaces,
-		apiConfig,
-	)
+
+	hostConfig, err := hostConfigForInterfaces(config, g.RouterMACPrefix, currentUnderlayIfaces)
 	if err != nil {
-		return fmt.Errorf("failed to convert config to host configuration: %w", err)
+		return err
 	}
 
 	slog.InfoContext(ctx, "setting up underlay")
@@ -103,7 +86,6 @@ func (g *GroutDatapathConfigurator) Configure(ctx context.Context, config interf
 
 	var configuredL3VNIs []hostnetwork.L3VNIParams
 	for _, vni := range hostConfig.L3VNIs {
-		vni.RouterMAC = routerMAC
 		slog.InfoContext(ctx, "setting up VNI", "vni", vni.VRF)
 		if err := grout.SetupL3VNI(ctx, groutClient, vni); err != nil {
 			resourceErrors = append(resourceErrors,
@@ -176,7 +158,7 @@ func (g *GroutDatapathConfigurator) Configure(ctx context.Context, config interf
 		return errors.Join(append(resourceErrors, fmt.Errorf("failed to remove deleted vrfs: %w", err))...)
 	}
 
-	if len(apiConfig.L3Passthrough) == 0 {
+	if len(config.L3Passthrough) == 0 {
 		if err := grout.RemovePassthrough(ctx, groutClient); err != nil {
 			return errors.Join(append(resourceErrors, fmt.Errorf("failed to remove passthrough: %w", err))...)
 		}
