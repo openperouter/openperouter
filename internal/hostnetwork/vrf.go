@@ -30,9 +30,10 @@ func lookupVRF(name string) (*netlink.Vrf, error) {
 	return vrf, nil
 }
 
-// setupVRF creates a new VRF and sets it up.
-func setupVRF(name string, opts ...string) error {
-	vrf, err := createVRF(name)
+// setupVRF creates a new VRF and sets it up. takenTables holds the routing
+// tables already in use and is updated when a VRF is created.
+func setupVRF(name string, takenTables map[uint32]struct{}, opts ...string) error {
+	vrf, err := createVRF(name, takenTables)
 	if err != nil {
 		return err
 	}
@@ -57,12 +58,12 @@ func setupVRF(name string, opts ...string) error {
 	return nil
 }
 
-func createVRF(name string) (*netlink.Vrf, error) {
+func createVRF(name string, takenTables map[uint32]struct{}) (*netlink.Vrf, error) {
 	link, err := netlink.LinkByName(name)
 
 	// does not exist. Let's create.
 	if errors.As(err, &netlink.LinkNotFoundError{}) {
-		return addVRF(name)
+		return addVRF(name, takenTables)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("could not get link by name %s: %v", name, err)
@@ -79,12 +80,12 @@ func createVRF(name string) (*netlink.Vrf, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to delete link %v: %w", link, err)
 	}
-	return addVRF(name)
+	return addVRF(name, takenTables)
 }
 
 // addVRF creates a VRF with the first free routing table ID.
-func addVRF(name string) (*netlink.Vrf, error) {
-	tableID, err := findFreeRoutingTableID()
+func addVRF(name string, takenTables map[uint32]struct{}) (*netlink.Vrf, error) {
+	tableID, err := claimFreeRoutingTableID(takenTables)
 	if err != nil {
 		return nil, err
 	}
@@ -99,23 +100,35 @@ func addVRF(name string) (*netlink.Vrf, error) {
 	return toCreate, nil
 }
 
-func findFreeRoutingTableID() (uint32, error) {
-	links, err := netlink.LinkList()
-	if err != nil {
-		return 0, fmt.Errorf("findFreeRoutingTableID: Failed to find links %v", err)
-	}
-
-	takenTables := make(map[uint32]struct{}, len(links))
-	for _, l := range links {
-		if vrf, ok := l.(*netlink.Vrf); ok {
-			takenTables[vrf.Table] = struct{}{}
-		}
-	}
-
+// findFreeRoutingTableID returns the first routing table ID not present in
+// takenTables. It does not claim the ID.
+func findFreeRoutingTableID(takenTables map[uint32]struct{}) (uint32, error) {
 	for res := uint32(1); res < math.MaxUint32; res++ {
 		if _, ok := takenTables[res]; !ok {
 			return res, nil
 		}
 	}
 	return 0, fmt.Errorf("findFreeRoutingTableID: Failed to find an available routing id")
+}
+
+// claimFreeRoutingTableID returns the first free routing table ID and records
+// it in takenTables, so a later VRF in the same reconcile cannot reuse it.
+func claimFreeRoutingTableID(takenTables map[uint32]struct{}) (uint32, error) {
+	tableID, err := findFreeRoutingTableID(takenTables)
+	if err != nil {
+		return 0, err
+	}
+	takenTables[tableID] = struct{}{}
+	return tableID, nil
+}
+
+// takenRoutingTables returns the routing table IDs of the VRFs in links.
+func takenRoutingTables(links []netlink.Link) map[uint32]struct{} {
+	taken := make(map[uint32]struct{})
+	for _, link := range links {
+		if vrf, ok := link.(*netlink.Vrf); ok {
+			taken[vrf.Table] = struct{}{}
+		}
+	}
+	return taken
 }

@@ -28,13 +28,9 @@ var PassthroughNames = VethNames{
 func SetupPassthroughInNamespace(ctx context.Context, ns netns.NsHandle, params PassthroughParams) error {
 	slog.DebugContext(ctx, "setup passthrough", "params", params)
 	defer slog.DebugContext(ctx, "setup passthrough done")
-	if err := setupNamespacedVeth(ctx, PassthroughNames, ns); err != nil {
+	hostVeth, err := setupNamespacedVeth(ctx, PassthroughNames, ns)
+	if err != nil {
 		return fmt.Errorf("SetupPassthrough: failed to setup VNI veth: %w", err)
-	}
-
-	hostVeth, err := netlink.LinkByName(PassthroughNames.HostSide)
-	if errors.As(err, &netlink.LinkNotFoundError{}) {
-		return fmt.Errorf("SetupPassthrough: host veth %s does not exist, cannot setup Passthrough", PassthroughNames.HostSide)
 	}
 
 	err = AssignIPsToInterface(hostVeth, params.LinkIPs.HostIPv4, params.LinkIPs.HostIPv6)

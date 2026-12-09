@@ -35,7 +35,20 @@ func RemoveNonConfiguredVRFsInNamespace(ns netns.NsHandle, vrfs map[string]bool)
 
 func removeNonConfiguredVRFs(ns netns.NsHandle, vrfs map[string]bool) error {
 	return netnamespace.In(ns, func() error {
-		return errors.Join(removeNamespaceSideVRFs(vrfs)...)
+		links, err := netlink.LinkList()
+		if err != nil {
+			return fmt.Errorf("RemoveNonConfiguredVRFs: failed to list links: %w", err)
+		}
+		return errors.Join(removeNamespaceSideVRFs(links, vrfs)...)
+	})
+}
+
+// RemoveNonConfiguredVRFsFromLinks removes the leftover VRFs using a listing
+// the caller already took, so one reconcile does not list the router links
+// once per cleanup pass.
+func RemoveNonConfiguredVRFsFromLinks(ns netns.NsHandle, links []netlink.Link, vrfs map[string]bool) error {
+	return netnamespace.In(ns, func() error {
+		return errors.Join(removeNamespaceSideVRFs(links, vrfs)...)
 	})
 }
 
@@ -43,16 +56,9 @@ func removeNonConfiguredVRFs(ns netns.NsHandle, vrfs map[string]bool) error {
 // namespace the configurator was built for, for L3VNI and L3VPN.
 func (c *VNIConfigurator) setupHostVeth(ctx context.Context, vethNames VethNames, linkIPs *LinkIPs,
 	vrfName string, tunnelOverhead int) error {
-	if err := setupNamespacedVeth(ctx, vethNames, c.ns); err != nil {
-		return fmt.Errorf("failed to setup veth: %w", err)
-	}
-
-	hostVethLink, err := netlink.LinkByName(vethNames.HostSide)
-	if errors.As(err, &netlink.LinkNotFoundError{}) {
-		return fmt.Errorf("host veth %s does not exist, cannot setup", vethNames.HostSide)
-	}
+	hostVethLink, err := setupNamespacedVeth(ctx, vethNames, c.ns)
 	if err != nil {
-		return fmt.Errorf("failed to get host veth %s: %w", vethNames.HostSide, err)
+		return fmt.Errorf("failed to setup veth: %w", err)
 	}
 
 	err = AssignIPsToInterface(hostVethLink, linkIPs.HostIPv4, linkIPs.HostIPv6)
@@ -79,8 +85,7 @@ func (c *VNIConfigurator) setupHostVeth(ctx context.Context, vethNames VethNames
 			return fmt.Errorf("could not find vrf %s in the router namespace: %w", vrfName, err)
 		}
 
-		err = linkSetMaster(peVethLink, vrfLink)
-		if err != nil {
+		if _, err := linkSetMaster(peVethLink, vrfLink); err != nil {
 			return fmt.Errorf("failed to set vrf %s as master of pe veth %s: %w", vrfName, peVethLink.Attrs().Name, err)
 		}
 		// Note: since the ipv6 address is removed after attaching the veth to the vrf, this has to
@@ -117,7 +122,8 @@ func AssignIPsToInterface(link netlink.Link, ipv4, ipv6 string) error {
 
 // SetVethMTUForTunnelOverhead sets the MTU on a veth interface to account for tunnel overhead.
 // If the underlay MTU is not found, or if the resulting MTU would be too small,
-// the MTU is left unchanged.
+// the MTU is left unchanged. Callers pass a link they just looked up or created,
+// so its MTU is compared in place: a matching MTU issues no RTM_NEWLINK event.
 func SetVethMTUForTunnelOverhead(link netlink.Link, underlayMTU int, overhead int) error {
 	if underlayMTU == 0 {
 		slog.Debug("No underlay MTU found, leaving veth MTU at default", "veth", link.Attrs().Name)
@@ -131,7 +137,10 @@ func SetVethMTUForTunnelOverhead(link netlink.Link, underlayMTU int, overhead in
 			"calculatedMTU", targetMTU)
 		return nil
 	}
-	return linkSetMTU(link, targetMTU)
+	if link.Attrs().MTU == targetMTU {
+		return nil
+	}
+	return netlink.LinkSetMTU(link, targetMTU)
 }
 
 // removeHostSideVeths deletes the veths whose name starts with prefix and
@@ -161,12 +170,7 @@ func removeHostSideVeths(links []netlink.Link, prefix string, configured map[int
 	return failedDeletes
 }
 
-func removeNamespaceSideVRFs(vrfs map[string]bool) []error {
-	links, err := netlink.LinkList()
-	if err != nil {
-		return []error{fmt.Errorf("removeNamespaceSideVRFs: failed to list links: %w", err)}
-	}
-
+func removeNamespaceSideVRFs(links []netlink.Link, vrfs map[string]bool) []error {
 	var failedDeletes []error
 	for _, l := range links {
 		if l.Type() != VRFLinkType {

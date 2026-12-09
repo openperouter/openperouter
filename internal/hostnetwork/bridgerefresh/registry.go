@@ -16,14 +16,18 @@ var (
 	mu               sync.Mutex
 )
 
-// StartForVNI starts a bridge refresher for the given L2VNI.
-// If a refresher already exists for this VNI, it is stopped and replaced.
+// StartForVNI starts a bridge refresher for the given L2VNI. A running
+// refresher that already serves the same bridge in the same namespace keeps
+// running: the refresh loop reads nothing else from the parameters, so
+// restarting it would only churn a goroutine and a ticker on every reconcile.
 func StartForVNI(ctx context.Context, params hostnetwork.L2VNIParams) error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	// Stop existing refresher if present
 	if existing, ok := activeRefreshers[params.VNI]; ok {
+		if existing.matches(params) {
+			return nil
+		}
 		existing.Stop()
 		delete(activeRefreshers, params.VNI)
 	}

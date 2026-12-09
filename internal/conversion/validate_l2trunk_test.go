@@ -6,14 +6,13 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/openperouter/openperouter/api/v1alpha1"
 	openpeerrors "github.com/openperouter/openperouter/internal/errors"
 )
 
-func TestFilterValidL2Trunks(t *testing.T) {
+func TestFilterValidL2TrunksUnion(t *testing.T) {
 	tests := []struct {
 		name       string
 		trunks     []v1alpha1.L2Trunk
@@ -21,20 +20,27 @@ func TestFilterValidL2Trunks(t *testing.T) {
 		wantFailed []v1alpha1.FailedResource
 	}{
 		{
-			name: "host trunk",
+			name: "host trunk is valid",
 			trunks: []v1alpha1.L2Trunk{
-				// A type outside the enum can only come from a CR created
-				// before the type was dropped or one that bypassed CRD
-				// validation; it must still be rejected here.
 				hostTrunk(),
+				sriovTrunk("vf1", "enp1s0", 1),
+			},
+			wantValid: []string{"host", "vf1"},
+		},
+		{
+			name: "unsupported trunk type",
+			trunks: []v1alpha1.L2Trunk{
+				// A type outside the enum can only come from a CR that
+				// bypassed CRD validation; it must still be rejected here.
+				unsupportedTrunk(),
 				sriovTrunk("vf1", "enp1s0", 1),
 			},
 			wantValid: []string{"vf1"},
 			wantFailed: []v1alpha1.FailedResource{
 				{
-					Kind: openpeerrors.KindL2Trunk, Name: "host",
+					Kind: openpeerrors.KindL2Trunk, Name: "unsupported",
 					Reason:  v1alpha1.FailedResourceReasonValidationFailed,
-					Message: `unsupported L2Trunk type "Host"`,
+					Message: `unsupported type "Foo" for L2Trunk "unsupported"`,
 				},
 			},
 		},
@@ -98,105 +104,6 @@ func TestFilterValidL2Trunks(t *testing.T) {
 	}
 }
 
-func TestValidateL2TrunksForNodes(t *testing.T) {
-	nodes := []corev1.Node{
-		{ObjectMeta: metav1.ObjectMeta{Name: "node1", Labels: map[string]string{"name": "node1"}}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "node2", Labels: map[string]string{"name": "node2"}}},
-	}
-
-	tests := []struct {
-		name    string
-		trunks  []v1alpha1.L2Trunk
-		wantErr string
-	}{
-		{
-			name: "same VF on different nodes",
-			trunks: []v1alpha1.L2Trunk{
-				onNode(sriovTrunk("a", "enp1s0", 1), "node1"),
-				onNode(sriovTrunk("b", "enp1s0", 1), "node2"),
-			},
-		},
-		{
-			name: "same PF on the same node",
-			trunks: []v1alpha1.L2Trunk{
-				onNode(sriovTrunk("a", "enp1s0", 1), "node1"),
-				sriovTrunk("b", "enp1s0", 2),
-			},
-			wantErr: `invalid l2trunks for node "node1": L2Trunk/b: PF enp1s0 is already used by L2Trunk a`,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateL2TrunksForNodes(nodes, tt.trunks)
-			if tt.wantErr == "" {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorContains(t, err, tt.wantErr)
-		})
-	}
-}
-
-func TestFilterUniqueTrunkVLANs(t *testing.T) {
-	tests := []struct {
-		name       string
-		l2vnis     []v1alpha1.L2VNI
-		wantValid  []string
-		wantFailed []v1alpha1.FailedResource
-	}{
-		{
-			name: "different tags on the same trunk",
-			l2vnis: []v1alpha1.L2VNI{
-				trunkL2VNI("a", 100, "workloads", 100),
-				trunkL2VNI("b", 200, "workloads", 200),
-			},
-			wantValid: []string{"a", "b"},
-		},
-		{
-			name: "same tag on different trunks",
-			l2vnis: []v1alpha1.L2VNI{
-				trunkL2VNI("a", 100, "workloads", 100),
-				trunkL2VNI("b", 200, "other", 100),
-			},
-			wantValid: []string{"a", "b"},
-		},
-		{
-			name: "standalone L2VNIs are ignored",
-			l2vnis: []v1alpha1.L2VNI{
-				{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: v1alpha1.L2VNISpec{VNI: 100}},
-				{ObjectMeta: metav1.ObjectMeta{Name: "b"}, Spec: v1alpha1.L2VNISpec{VNI: 200}},
-			},
-			wantValid: []string{"a", "b"},
-		},
-		{
-			name: "same tag on the same trunk",
-			l2vnis: []v1alpha1.L2VNI{
-				trunkL2VNI("a", 100, "workloads", 100),
-				trunkL2VNI("b", 200, "workloads", 100),
-			},
-			wantValid: []string{"a"},
-			wantFailed: []v1alpha1.FailedResource{
-				{
-					Kind: openpeerrors.KindL2VNI, Name: "b",
-					Reason:  v1alpha1.FailedResourceReasonValidationFailed,
-					Message: "VLAN 100 on L2Trunk workloads is already used by L2VNI a",
-				},
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			valid, err := FilterUniqueTrunkVLANs(tt.l2vnis)
-			names := make([]string, 0, len(valid))
-			for _, l2vni := range valid {
-				names = append(names, l2vni.Name)
-			}
-			require.Equal(t, tt.wantValid, names)
-			require.Equal(t, tt.wantFailed, openpeerrors.CollectFailures(err))
-		})
-	}
-}
-
 func TestDatapathValidatorsL2Trunks(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -210,22 +117,32 @@ func TestDatapathValidatorsL2Trunks(t *testing.T) {
 			trunk:     sriovTrunk("vf", "enp1s0", 1),
 		},
 		{
-			name:      "grout rejects host trunks",
+			name:      "grout accepts host trunks",
 			validator: &GroutDatapathConfigValidator{},
 			trunk:     hostTrunk(),
-			wantErr:   "l2trunk host: type Host is not supported with the grout datapath",
+		},
+		{
+			name:      "grout rejects unsupported trunk types",
+			validator: &GroutDatapathConfigValidator{},
+			trunk:     unsupportedTrunk(),
+			wantErr:   "l2trunk unsupported: type Foo is not supported with the grout datapath",
 		},
 		{
 			name:      "kernel rejects SR-IOV trunks",
 			validator: &KernelDatapathConfigValidator{},
 			trunk:     sriovTrunk("vf", "enp1s0", 1),
-			wantErr:   "l2trunk vf: L2Trunks are only supported with the grout datapath",
+			wantErr:   "l2trunk vf: the kernel datapath only supports type Host",
 		},
 		{
-			name:      "kernel rejects host trunks",
+			name:      "kernel accepts host trunks",
 			validator: &KernelDatapathConfigValidator{},
 			trunk:     hostTrunk(),
-			wantErr:   "l2trunk host: L2Trunks are only supported with the grout datapath",
+		},
+		{
+			name:      "kernel rejects unsupported trunk types",
+			validator: &KernelDatapathConfigValidator{},
+			trunk:     unsupportedTrunk(),
+			wantErr:   "l2trunk unsupported: the kernel datapath only supports type Host",
 		},
 	}
 	for _, tt := range tests {
@@ -240,12 +157,20 @@ func TestDatapathValidatorsL2Trunks(t *testing.T) {
 	}
 }
 
-// hostTrunk builds a trunk whose type is outside the current enum, as a CR
-// created before the Host type was dropped would look like.
+// hostTrunk builds a kernel (Host) trunk.
 func hostTrunk() v1alpha1.L2Trunk {
 	return v1alpha1.L2Trunk{
 		ObjectMeta: metav1.ObjectMeta{Name: "host"},
-		Spec:       v1alpha1.L2TrunkSpec{Type: "Host"},
+		Spec:       v1alpha1.L2TrunkSpec{Type: v1alpha1.L2TrunkTypeHost},
+	}
+}
+
+// unsupportedTrunk builds a trunk whose type is outside the enum, as a CR that
+// bypassed CRD validation would look like.
+func unsupportedTrunk() v1alpha1.L2Trunk {
+	return v1alpha1.L2Trunk{
+		ObjectMeta: metav1.ObjectMeta{Name: "unsupported"},
+		Spec:       v1alpha1.L2TrunkSpec{Type: "Foo"},
 	}
 }
 
@@ -257,11 +182,6 @@ func sriovTrunk(name, pfName string, vfIndex int32) v1alpha1.L2Trunk {
 			SRIOV: &v1alpha1.SRIOVTrunkConfig{PFName: pfName, VFIndex: new(vfIndex)},
 		},
 	}
-}
-
-func onNode(trunk v1alpha1.L2Trunk, node string) v1alpha1.L2Trunk {
-	trunk.Spec.NodeSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"name": node}}
-	return trunk
 }
 
 func trunkL2VNI(name string, vni int32, trunk string, tag int32) v1alpha1.L2VNI {

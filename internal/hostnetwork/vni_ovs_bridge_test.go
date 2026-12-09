@@ -184,7 +184,7 @@ var _ = Describe("L2 VNI configuration with OVS bridges", func() {
 		By("checking VNI 100 removed, VNI 101 persists")
 		Eventually(func(g Gomega) {
 			checkOVSHostBridgeDeleted(g, params1)
-			checkOVSBridgeExists(g, hostBridgeName(params2.VNI))
+			checkOVSBridgeExists(g, HostBridgeName(params2.VNI))
 		}, 30*time.Second, 1*time.Second).Should(Succeed())
 	})
 
@@ -249,7 +249,7 @@ func checkOVSHostBridgeDeleted(g Gomega, params L2VNIParams) {
 	g.Expect(params.HostMaster.Type).To(Equal(OVSBridgeLinkType))
 	g.Expect(ptr.Deref(params.HostMaster.AutoCreate, false)).To(BeTrue())
 
-	hostBridge := hostBridgeName(params.VNI)
+	hostBridge := HostBridgeName(params.VNI)
 	checkOVSBridgeDeleted(g, hostBridge)
 }
 
