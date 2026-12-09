@@ -20,7 +20,6 @@ import (
 	"github.com/openperouter/openperouter/e2etests/pkg/infra"
 	"github.com/openperouter/openperouter/e2etests/pkg/k8s"
 	"github.com/openperouter/openperouter/e2etests/pkg/openperouter"
-	"github.com/openshift-kni/k8sreporter"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clientset "k8s.io/client-go/kubernetes"
@@ -31,7 +30,6 @@ import (
 type Config struct {
 	ReportPath           string
 	GroutMode            bool
-	K8sReporter          *k8sreporter.KubernetesReporter
 	InspectReporter      *k8s.InspectReporter
 	AdditionalNamespaces []string
 	CollectFRRK8sPods    bool
@@ -74,9 +72,6 @@ func DumpIfFails(cs clientset.Interface, config Config) {
 		}
 		if config.CollectNodePCIInfo {
 			dumpNodePCIInfo(cs, config.ReportPath, ginkgo.CurrentSpecReport().FullText())
-		}
-		if config.K8sReporter != nil {
-			k8s.DumpInfo(config.K8sReporter, ginkgo.CurrentSpecReport().FullText())
 		}
 		if config.InspectReporter != nil {
 			config.InspectReporter.Dump(ginkgo.CurrentSpecReport().FullText())
