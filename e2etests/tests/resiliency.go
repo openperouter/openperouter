@@ -339,6 +339,9 @@ var _ = Describe("Beta: Named netns auto-rebuilds after deletion", Ordered, func
 
 		err = Updater.CleanAll()
 		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() error {
+			return infra.FabricRetainsNoClusterRoute(nodes)
+		}, 8*time.Minute, 5*time.Second).Should(Succeed())
 
 		By("waiting for all router pods to be ready after cleanup")
 		Eventually(func() error {
