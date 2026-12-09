@@ -114,6 +114,9 @@ var _ = Describe("Data plane continuity during zebra restart", PodModeOnly, Orde
 			Expect(err).NotTo(HaveOccurred())
 		}
 		Expect(Updater.CleanAll()).To(Succeed())
+		Eventually(func() error {
+			return infra.FabricRetainsNoClusterRoute(nodes)
+		}, 8*time.Minute, 5*time.Second).Should(Succeed())
 
 		Eventually(func() error {
 			routers, err := openperouter.Get(cs, HostMode)
