@@ -33,6 +33,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -122,7 +123,16 @@ func main() {
 	setupLog.Info("version", "version", build.Main.Version)
 	setupLog.Info("arguments", "args", fmt.Sprintf("%+v", args))
 
+	namespace, err := getWatchNamespace()
+	if err != nil {
+		setupLog.Error(err, "operator must be namespace scoped")
+		os.Exit(1)
+	}
+
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+		Cache: cache.Options{
+			DefaultNamespaces: map[string]cache.Config{namespace: {}},
+		},
 		Scheme:  scheme,
 		Metrics: metricsServerOptions,
 		// WebhookServer:          webhookServer,
@@ -194,4 +204,19 @@ func isOpenshift(config *rest.Config) (bool, error) {
 	}
 
 	return false, nil
+}
+
+// getWatchNamespace determines the namespace that the operator should watch.
+// It is read from environment variable OPERATOR_NAMESPACE and may not be empty.
+func getWatchNamespace() (string, error) {
+	var watchNamespaceEnvVar = "OPERATOR_NAMESPACE"
+
+	ns, found := os.LookupEnv(watchNamespaceEnvVar)
+	if !found {
+		return "", fmt.Errorf("%s must be set", watchNamespaceEnvVar)
+	}
+	if ns == "" {
+		return "", fmt.Errorf("%s must not be empty", watchNamespaceEnvVar)
+	}
+	return ns, nil
 }

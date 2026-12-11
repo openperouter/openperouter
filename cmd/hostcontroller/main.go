@@ -544,6 +544,9 @@ func runStaticConfigReconciler(ctx context.Context,
 	probeAddr string,
 	dhcpSupervisor *dhcp.Supervisor) error {
 	mgr, err := ctrl.NewManager(&rest.Config{}, ctrl.Options{
+		Cache: cache.Options{
+			DefaultNamespaces: map[string]cache.Config{args.namespace: {}},
+		},
 		Scheme:                 scheme,
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         false,
@@ -635,6 +638,7 @@ func createK8sManager(
 		// On large clusters, not doing so can overload the API server for daemonsets
 		// since nodes receive frequent updates in some environments.
 		Cache: cache.Options{
+			DefaultNamespaces: map[string]cache.Config{namespace: {}},
 			ByObject: map[client.Object]cache.ByObject{
 				&corev1.Node{}: {
 					Field:     fields.Set{"metadata.name": nodeName}.AsSelector(),
@@ -652,12 +656,6 @@ func createK8sManager(
 						"metadata.name":      nodeName,
 						"metadata.namespace": namespace,
 					}.AsSelector(),
-				},
-				&periov1alpha1.RawFRRConfig{}: {
-					Field: fields.Set{"metadata.namespace": namespace}.AsSelector(),
-				},
-				&corev1.Secret{}: {
-					Field: fields.Set{"metadata.namespace": namespace}.AsSelector(),
 				},
 			},
 		},
