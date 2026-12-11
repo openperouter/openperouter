@@ -124,7 +124,11 @@ func controllerArgs(deployment Deployment, groutSocket string) []string {
 }
 
 // Write writes files under root, creating parent directories as needed.
+// The output directory is fully owned by bootstrap and replaced on generation.
 func Write(root *os.Root, files []File) error {
+	if err := root.RemoveAll(strings.TrimPrefix(quadletDir, "/")); err != nil {
+		return fmt.Errorf("clear generated output: %w", err)
+	}
 	for _, f := range files {
 		if err := writeFile(root, strings.TrimPrefix(f.Path, "/"), f.content, f.mode); err != nil {
 			return fmt.Errorf("write: %s: %w", f.Path, err)
