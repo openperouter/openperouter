@@ -21,6 +21,7 @@ ExecStart=/usr/bin/podman run --rm --pull=missing --name openperouter-bootstrap 
   -v /etc/containers/systemd:/host/etc/containers/systemd \
   -v /var/lib/openperouter:/host/var/lib/openperouter \
   --entrypoint=/bootstrap ${OPENPEROUTER_IMAGE} --root=/host
+ExecStartPost=/bin/sh -ec 'for unit in /etc/containers/systemd/openperouter/units/*; do if test -f "$$unit"; then /usr/bin/systemctl --runtime --no-reload link "$$unit"; fi; done'
 ExecStartPost=/usr/bin/systemctl daemon-reload
 ExecStartPost=/usr/bin/systemctl start routerpod-pod.service controllerpod-pod.service frr.service reloader.service controller.service
 
