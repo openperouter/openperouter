@@ -1,0 +1,10 @@
+image: localhost:5000/router:main-grout
+datapath: grout
+logLevel: debug
+grout:
+  testMode: true
+  tapUnderlay: true
+  maxMTU: 9500
+groutEnv:
+  GROUT_MAX_MTU: "9400"
+  GROUT_SOCK_PATH: /var/run/grout/site.sock

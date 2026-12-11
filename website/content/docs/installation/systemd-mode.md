@@ -12,7 +12,7 @@ OpenPERouter can run outside of Kubernetes as a systemd service using Podman Qua
 
 ## Prerequisites
 
-- Podman with Quadlet support
+- Podman with Quadlet support. Grout uses Quadlet's `Notify=healthy` option.
 - systemd
 - The bootstrap and runtime router images available locally or through a registry reachable during startup. Missing images are pulled automatically.
 
@@ -48,7 +48,9 @@ systemctl enable --now openperouter-bootstrap.service
 
 Configuration and image changes take effect at the next boot: edit `boot.yaml` and reboot the host.
 
-Only the kernel datapath is supported by the bootstrap for now.
+For Grout, set `datapath: grout` and use a compatible runtime image such as `quay.io/openperouter/router:main-grout` in `boot.yaml`. The bootstrap service image selected by `OPENPEROUTER_IMAGE` still needs the `/bootstrap` binary. Provision hugepages, TUN, and applicable VFIO devices for production. Check `systemctl status grout.service` and `podman exec grout grcli -e` after boot. Fix missing host prerequisites and reboot the node. A datapath change also requires a node reboot.
+
+Before upgrading, move local overrides out of `/etc/containers/systemd/openperouter/`, which bootstrap wipes on each successful configuration render. Put container overrides in the corresponding `.container.d` directory under `/etc/containers/systemd/` and service overrides under `/etc/systemd/system/`. Verify that your Quadlet generator discovers the overrides from the new location. The old generated `/var/lib/openperouter/frr/daemons` is unused and can be removed after upgrading.
 
 ## Configuration
 
