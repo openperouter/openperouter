@@ -4,6 +4,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROUTER_IMAGE="${ROUTER_IMAGE:-quay.io/openperouter/router:main}"
 
+OPENPEROUTER_IMAGE="${OPENPEROUTER_IMAGE:-$ROUTER_IMAGE}"
+
 source "$SCRIPT_DIR/../clab/common.sh"
 
 log_info() {
@@ -40,6 +42,37 @@ load_image_to_node() {
     return 1
 }
 
+verify_grout_tap() {
+    local node="$1"
+
+    $CONTAINER_ENGINE_CLI exec "$node" podman inspect grout | jq -e --arg image "$ROUTER_IMAGE" '
+        .[0] |
+        .ImageName == $image and
+        (.Args | index("--test-mode") != null and index("--verbose") != null and
+            index("--socket-mode") != null and index("0666") != null) and
+        ([
+            "GROUT_FIB4_ALGORITHM=DUMMY",
+            "GROUT_FIB6_ALGORITHM=DUMMY",
+            "GROUT_MAX_MTU=9500",
+            "GROUT_SOCK_PATH=/var/run/grout/grout.sock",
+            "GROUT_OVERRIDE_RP_FILTER=true",
+            "GROUT_MAX_IFACES=128",
+            "GROUT_MEMPOOL_CHUNK_SIZE=16384",
+            "GROUT_MAX_NEXTHOPS=4096",
+            "GROUT_MAX_ROUTES=4096",
+            "GROUT_MAX_FDB_ENTRIES=512",
+            "GROUT_MAX_CONNTRACKS=128",
+            "GROUT_PORT_QUEUE_SIZE=128"
+        ] - .Config.Env | length == 0) and
+        ([.Mounts[].Destination] | index("/dev/hugepages") == null and index("/dev/vfio") == null)
+    ' >/dev/null &&
+    $CONTAINER_ENGINE_CLI exec "$node" podman inspect controller | jq -e '
+        .[0].Args | index("--grout-tap-underlay") != null
+    ' >/dev/null &&
+    $CONTAINER_ENGINE_CLI exec "$node" podman exec grout /bin/sh -c 'test -c /dev/net/tun' &&
+    $CONTAINER_ENGINE_CLI exec "$node" podman exec grout grcli -e
+}
+
 if [[ $# -lt 1 ]]; then
     log_error "Usage: $0 <kind-cluster-name>"
     log_error "Example: $0 my-cluster"
@@ -58,13 +91,16 @@ fi
 for NODE in $NODES; do
     log_info "Deploying to node: $NODE"
 
-    load_image_to_node "$NODE" "$ROUTER_IMAGE"
+    load_image_to_node "$NODE" "$OPENPEROUTER_IMAGE"
+    if [[ "$OPENPEROUTER_IMAGE" != "$ROUTER_IMAGE" ]]; then
+        load_image_to_node "$NODE" "$ROUTER_IMAGE"
+    fi
 
     log_info "  Installing the bootstrap unit..."
     $CONTAINER_ENGINE_CLI cp "$SCRIPT_DIR/openperouter-bootstrap.service" \
         "$NODE:/etc/systemd/system/openperouter-bootstrap.service"
     $CONTAINER_ENGINE_CLI exec "$NODE" bash -c "mkdir -p /etc/systemd/system/openperouter-bootstrap.service.d && \
-        printf '[Service]\nEnvironment=OPENPEROUTER_IMAGE=%s\n' '$ROUTER_IMAGE' \
+        printf '[Service]\nEnvironment=OPENPEROUTER_IMAGE=%s\n' '$OPENPEROUTER_IMAGE' \
         > /etc/systemd/system/openperouter-bootstrap.service.d/image.conf"
     $CONTAINER_ENGINE_CLI exec "$NODE" systemctl daemon-reload
     $CONTAINER_ENGINE_CLI exec "$NODE" systemctl enable openperouter-bootstrap.service
@@ -76,7 +112,18 @@ for NODE in $NODES; do
     if ! $CONTAINER_ENGINE_CLI exec "$NODE" systemctl restart openperouter-bootstrap.service; then
         log_error "Bootstrap failed on $NODE"
         $CONTAINER_ENGINE_CLI exec "$NODE" journalctl -u openperouter-bootstrap.service --no-pager -n 50 || true
+        if [[ "${GROUT_TAP_FIXTURE:-false}" == true ]]; then
+            $CONTAINER_ENGINE_CLI exec "$NODE" journalctl -u grout.service -u frr.service -u controller.service --no-pager -n 100 || true
+        fi
         exit 1
+    fi
+
+    if [[ "${GROUT_TAP_FIXTURE:-false}" == true ]]; then
+        if ! verify_grout_tap "$NODE"; then
+            log_error "Effective Grout TAP settings differ from the CI profile on $NODE"
+            $CONTAINER_ENGINE_CLI exec "$NODE" podman inspect grout controller
+            exit 1
+        fi
     fi
 
     echo ""
