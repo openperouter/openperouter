@@ -1345,13 +1345,31 @@ func TestUpdate(t *testing.T) {
 
 	dockertest.TestWithDockerT(t, func(t *testing.T) {
 		for _, tc := range tcs {
-			t.Run(fmt.Sprintf("add %s", tc.name), func(t *testing.T) {
+			// stateBeforeTransition holds the running config the first reload of
+			// tc.before produces. Reloading tc.before again after the full
+			// before -> after -> before transition must yield the same running
+			// config; a difference means the reload left state behind (and usually indicates an issue
+			// with FRR that be need to address in OpenPERouter).
+			var stateBeforeTransition string
+			t.Run(fmt.Sprintf("add and then remove %s", tc.name), func(t *testing.T) {
+				t.Log("adding before configuration (baseline)")
 				reloadFn(t, tc.before)
+				stateBeforeTransition = showRunningConfig(t)
+
+				t.Log("transitioning to after configuration")
 				reloadFn(t, tc.after)
-			})
-			t.Run(fmt.Sprintf("remove %s", tc.name), func(t *testing.T) {
-				reloadFn(t, tc.after)
+
+				t.Log("transitioning back to before (baseline) configuration")
 				reloadFn(t, tc.before)
+				stateAfterTransition := showRunningConfig(t)
+
+				t.Log("comparing baseline configuration with configuration after transition")
+				if stateAfterTransition != stateBeforeTransition {
+					t.Fatalf(
+						"running config differs after the before -> after -> before transition\nbefore:\n%s\nafter:\n%s",
+						stateBeforeTransition, stateAfterTransition,
+					)
+				}
 			})
 		}
 	})
@@ -1462,6 +1480,15 @@ func TestFabricTransitReload(t *testing.T) {
 			}
 		}
 	})
+}
+
+// showRunningConfig returns the running config of the FRR test container.
+func showRunningConfig(t *testing.T) string {
+	running, err := dockertest.RunVtysh("show running-config")
+	if err != nil {
+		t.Fatalf("failed to read the running config: %s", err)
+	}
+	return running
 }
 
 // helper function that redirects the execution to a mock process implemented by
