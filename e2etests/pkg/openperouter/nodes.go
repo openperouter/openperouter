@@ -2,13 +2,25 @@
 
 package openperouter
 
-import . "github.com/onsi/ginkgo/v2"
+import (
+	"errors"
+
+	. "github.com/onsi/ginkgo/v2"
+)
+
+func FirstRouter(routers Routers) (RouterExecutor, error) {
+	GinkgoHelper()
+	for router := range routers.GetExecutors() {
+		return router, nil
+	}
+	return nil, errors.New("no routers found")
+}
 
 func FirstRouterNode(routers Routers) string {
 	GinkgoHelper()
-	for router := range routers.GetExecutors() {
-		return router.NodeName()
+	router, err := FirstRouter(routers)
+	if err != nil {
+		Fail("no routers found")
 	}
-	Fail("no routers found")
-	return ""
+	return router.NodeName()
 }
