@@ -62,7 +62,7 @@ func UpdaterForCRs(r *rest.Config, openpeNs, frrk8sNs string) (*Updater, error) 
 	}, nil
 }
 
-func (o Updater) Update(r Resources) error {
+func (u Updater) Update(r Resources) error {
 	// we fill a map of objects to keep the order we add the resources random, as
 	// it would happen by throwing a set of manifests against a cluster, hoping to
 	// find corner cases that we would not find by adding them always in the same
@@ -115,12 +115,16 @@ func (o Updater) Update(r Resources) error {
 	for i, obj := range objects {
 		switch obj.(type) {
 		case *frrk8sv1beta1.FRRConfiguration:
-			obj.SetNamespace(o.frrk8sNamespace)
+			if obj.GetNamespace() == "" {
+				obj.SetNamespace(u.frrk8sNamespace)
+			}
 		default:
-			obj.SetNamespace(o.openpeNamespace)
+			if obj.GetNamespace() == "" {
+				obj.SetNamespace(u.openpeNamespace)
+			}
 		}
 
-		_, err := controllerutil.CreateOrUpdate(context.Background(), o.cli, obj, func() error {
+		_, err := controllerutil.CreateOrUpdate(context.Background(), u.cli, obj, func() error {
 			// the mutate function is expected to change the object when updating.
 			// we always override with the old version, and we change only the spec part.
 			switch toChange := obj.(type) {
@@ -163,54 +167,54 @@ func (o Updater) Update(r Resources) error {
 }
 
 // CleanAll deletes all relevant resources in the namespace.
-func (o Updater) CleanAll() error {
-	if err := o.cli.DeleteAllOf(context.Background(), &v1alpha1.Underlay{},
-		client.InNamespace(o.openpeNamespace)); err != nil {
+func (u Updater) CleanAll() error {
+	if err := u.cli.DeleteAllOf(context.Background(), &v1alpha1.Underlay{},
+		client.InNamespace(u.openpeNamespace)); err != nil {
 		return err
 	}
-	return o.CleanButUnderlay()
+	return u.CleanButUnderlay()
 }
 
 // CleanButUnderlay deletes all resources but the underlays.
 // This is needed as deleting underlays is a time consuming operation that
 // will cause the router pods to be recreated.
-func (o Updater) CleanButUnderlay() error {
-	if err := o.cli.DeleteAllOf(context.Background(), &v1alpha1.L3VNI{},
-		client.InNamespace(o.openpeNamespace)); err != nil {
+func (u Updater) CleanButUnderlay() error {
+	if err := u.cli.DeleteAllOf(context.Background(), &v1alpha1.L3VNI{},
+		client.InNamespace(u.openpeNamespace)); err != nil {
 		return err
 	}
-	if err := o.cli.DeleteAllOf(context.Background(), &v1alpha1.L2VNI{},
-		client.InNamespace(o.openpeNamespace)); err != nil {
+	if err := u.cli.DeleteAllOf(context.Background(), &v1alpha1.L2VNI{},
+		client.InNamespace(u.openpeNamespace)); err != nil {
 		return err
 	}
-	if err := o.cli.DeleteAllOf(context.Background(), &v1alpha1.L2Trunk{},
-		client.InNamespace(o.openpeNamespace)); err != nil {
+	if err := u.cli.DeleteAllOf(context.Background(), &v1alpha1.L2Trunk{},
+		client.InNamespace(u.openpeNamespace)); err != nil {
 		return err
 	}
-	if err := o.cli.DeleteAllOf(context.Background(), &v1alpha1.L3VPN{},
-		client.InNamespace(o.openpeNamespace)); err != nil {
+	if err := u.cli.DeleteAllOf(context.Background(), &v1alpha1.L3VPN{},
+		client.InNamespace(u.openpeNamespace)); err != nil {
 		return err
 	}
-	if err := o.cli.DeleteAllOf(context.Background(), &v1alpha1.L3Passthrough{},
-		client.InNamespace(o.openpeNamespace)); err != nil {
+	if err := u.cli.DeleteAllOf(context.Background(), &v1alpha1.L3Passthrough{},
+		client.InNamespace(u.openpeNamespace)); err != nil {
 		return err
 	}
-	if err := o.cli.DeleteAllOf(context.Background(), &v1alpha1.RawFRRConfig{},
-		client.InNamespace(o.openpeNamespace)); err != nil {
+	if err := u.cli.DeleteAllOf(context.Background(), &v1alpha1.RawFRRConfig{},
+		client.InNamespace(u.openpeNamespace)); err != nil {
 		return err
 	}
-	if err := o.cli.DeleteAllOf(context.Background(), &frrk8sv1beta1.FRRConfiguration{},
-		client.InNamespace(o.frrk8sNamespace)); err != nil {
+	if err := u.cli.DeleteAllOf(context.Background(), &frrk8sv1beta1.FRRConfiguration{},
+		client.InNamespace(u.frrk8sNamespace)); err != nil {
 		return err
 	}
 	return nil
 }
 
 // IsUnderlayClean returns an error if listing of underlays fails or if any underlay CR exists.
-func (o Updater) IsUnderlayClean() error {
+func (u Updater) IsUnderlayClean() error {
 	underlayList := v1alpha1.UnderlayList{}
-	if err := o.cli.List(context.Background(), &underlayList,
-		client.InNamespace(o.openpeNamespace)); err != nil {
+	if err := u.cli.List(context.Background(), &underlayList,
+		client.InNamespace(u.openpeNamespace)); err != nil {
 		return err
 	}
 	if len(underlayList.Items) > 0 {
@@ -219,10 +223,10 @@ func (o Updater) IsUnderlayClean() error {
 	return nil
 }
 
-func (o Updater) Client() client.Client {
-	return o.cli
+func (u Updater) Client() client.Client {
+	return u.cli
 }
 
-func (o Updater) Namespace() string {
-	return o.openpeNamespace
+func (u Updater) Namespace() string {
+	return u.openpeNamespace
 }

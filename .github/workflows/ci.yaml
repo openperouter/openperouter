@@ -394,20 +394,22 @@ jobs:
         run: |
           if [ ${{ matrix.deployment }} = "systemdmode" ]; then
             export TEST_ARGS="--systemdmode"
-            export GINKGO_ARGS="--label-filter='!grout-only && !podmode-only' --skip='North/south traffic after FRR container restart' --skip='Alpha: Named netns' --skip='Beta: Named netns'"
+            export GINKGO_ARGS="--label-filter='!grout-only && !podmode-only && !operator-only' --skip='North/south traffic after FRR container restart' --skip='Alpha: Named netns' --skip='Beta: Named netns'"
             make e2etests
           elif [ ${{ matrix.deployment }} = "systemdmode-grout" ]; then
             make e2etests TEST_ARGS="--systemdmode --groutmode" GINKGO_ARGS="--label-filter='grout-support || grout-only'"
           elif [ ${{ matrix.deployment }} = "hostmode-boot" ]; then
             make e2etests-hostmode-boot
-          elif [ ${{ matrix.deployment }} = "helm-grout" ] || [ ${{ matrix.deployment }} = "grout" ] || [ ${{ matrix.deployment }} = "operator-grout" ]; then
+          elif [ ${{ matrix.deployment }} = "helm-grout" ] || [ ${{ matrix.deployment }} = "grout" ]; then
             make e2etests GINKGO_ARGS="--label-filter='grout-support || grout-only'" TEST_ARGS="--groutmode"
+          elif [ ${{ matrix.deployment }} = "operator-grout" ]; then
+            make e2etests GINKGO_ARGS="--label-filter='grout-support || grout-only || operator-only'" TEST_ARGS="--groutmode"
           elif [ ${{ matrix.deployment }} = "helm" ]; then
-            export GINKGO_ARGS="--label-filter='!systemdmode && !grout-only'"
-            make e2etests
+            make e2etests GINKGO_ARGS="--label-filter='!systemdmode && !grout-only && !operator-only'"
+          elif [ ${{ matrix.deployment }} = "operator" ]; then
+            make e2etests GINKGO_ARGS="--label-filter='!systemdmode && !grout-only && !router-mac'"
           else
-            export GINKGO_ARGS="--label-filter='!systemdmode && !grout-only && !router-mac'"
-            make e2etests
+            make e2etests GINKGO_ARGS="--label-filter='!systemdmode && !grout-only && !router-mac && !operator-only'"
           fi
 
       - name: Upload e2e test reports
