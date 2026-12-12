@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/onsi/ginkgo/v2"
@@ -65,9 +64,8 @@ var _ = Describe("OpenPERouter ignores resources in tenant namespaces", GroutSup
 			_, err := k8s.CreateNamespace(cs, testNamespace)
 			Expect(err).NotTo(HaveOccurred())
 
-			By("Getting running configs at start of test")
-			runningConfigsBefore, err = getRunningConfigs(cs)
-			Expect(err).NotTo(HaveOccurred())
+			By("Waiting for the running configs to stabilize at start of test")
+			runningConfigsBefore = getStableRunningConfigs(cs, consistentlySeconds*time.Second, eventuallySeconds*time.Second)
 		})
 
 		It("Ignores Underlay in tenant namespace", func() {
@@ -109,21 +107,8 @@ var _ = Describe("OpenPERouter ignores resources in tenant namespaces", GroutSup
 				},
 			})).To(Succeed())
 
-			By("Getting running configs after Underlay was deployed")
-			Eventually(func() error {
-				runningConfigsBefore, err = getRunningConfigs(cs)
-				if err != nil {
-					return err
-				}
-				for node, runningConfig := range runningConfigsBefore {
-					searchString := fmt.Sprintf("router bgp %d", underlay.Spec.ASN)
-					if !strings.Contains(runningConfig, searchString) {
-						return fmt.Errorf("expected running config for node %q to contain %q, but got instead:\n%s",
-							node, searchString, runningConfig)
-					}
-				}
-				return nil
-			}).WithPolling(3 * time.Second).WithTimeout(eventuallySeconds * time.Second).Should(Succeed())
+			By("Waiting for the running configs to stabilize after the Underlay was deployed")
+			runningConfigsBefore = getStableRunningConfigs(cs, consistentlySeconds*time.Second, eventuallySeconds*time.Second)
 		})
 
 		AfterEach(func() {
@@ -252,6 +237,34 @@ func getRunningConfigs(cs clientset.Interface) (map[string]string, error) {
 		runningConfigs[router.NodeName()] = runningConfig
 	}
 	return runningConfigs, nil
+}
+
+// getStableRunningConfigs returns the running configs of all routers once
+// they stayed identical for minStable. Every observed change restarts the
+// stability timer, so nodes that are still converging keep the baseline
+// unstable instead of letting a test compare against a transient
+// configuration.
+func getStableRunningConfigs(cs clientset.Interface, minStable, timeout time.Duration) map[string]string {
+	var (
+		last        map[string]string
+		stableSince time.Time
+	)
+	Eventually(func() error {
+		fresh, err := getRunningConfigs(cs)
+		if err != nil {
+			return err
+		}
+		if last == nil || !maps.Equal(last, fresh) {
+			last = fresh
+			stableSince = time.Now()
+			return fmt.Errorf("running configs not stable for %s yet", minStable)
+		}
+		if stable := time.Since(stableSince); stable < minStable {
+			return fmt.Errorf("running configs stable for only %s of the required %s", stable, minStable)
+		}
+		return nil
+	}).ProbeEvery(3 * time.Second).WithTimeout(timeout).Should(Succeed())
+	return last
 }
 
 // generatePERouterConfig returns the minimum valid set of resources
