@@ -62,7 +62,7 @@ func UpdaterForCRs(r *rest.Config, openpeNs, frrk8sNs string) (*Updater, error) 
 	}, nil
 }
 
-func (o Updater) Update(r Resources) error {
+func (o Updater) Update(r Resources, anyNamespace ...bool) error {
 	// we fill a map of objects to keep the order we add the resources random, as
 	// it would happen by throwing a set of manifests against a cluster, hoping to
 	// find corner cases that we would not find by adding them always in the same
@@ -113,11 +113,13 @@ func (o Updater) Update(r Resources) error {
 
 	// Iterating over the map will return the items in a random order.
 	for i, obj := range objects {
-		switch obj.(type) {
-		case *frrk8sv1beta1.FRRConfiguration:
-			obj.SetNamespace(o.frrk8sNamespace)
-		default:
-			obj.SetNamespace(o.openpeNamespace)
+		if len(anyNamespace) == 0 || anyNamespace[0] == false {
+			switch obj.(type) {
+			case *frrk8sv1beta1.FRRConfiguration:
+				obj.SetNamespace(o.frrk8sNamespace)
+			default:
+				obj.SetNamespace(o.openpeNamespace)
+			}
 		}
 
 		_, err := controllerutil.CreateOrUpdate(context.Background(), o.cli, obj, func() error {

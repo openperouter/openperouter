@@ -47,19 +47,6 @@ func TestValidateRawFRRConfig(t *testing.T) {
 			},
 			errorString: "rawConfig must not be empty",
 		},
-		{
-			name: "wrong namespace is rejected",
-			rawFRRConfig: &v1alpha1.RawFRRConfig{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: "other-namespace",
-					Name:      "rawfrrconfig",
-				},
-				Spec: v1alpha1.RawFRRConfigSpec{
-					RawConfig: "some config",
-				},
-			},
-			errorString: "RawFRRConfig must be created in the operator namespace \"openperouter-system\", got \"other-namespace\"",
-		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -69,7 +56,7 @@ func TestValidateRawFRRConfig(t *testing.T) {
 			}()
 			Logger, _ = logging.New("debug")
 
-			err := validateRawFRRConfig(tc.rawFRRConfig, operatorNamespace)
+			err := validateRawFRRConfig(tc.rawFRRConfig)
 			if tc.errorString == "" {
 				if err != nil {
 					t.Fatalf("expected no error, but got %q", err)
@@ -84,29 +71,4 @@ func TestValidateRawFRRConfig(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("empty operator namespace rejects", func(t *testing.T) {
-		origLogger := Logger
-		defer func() {
-			Logger = origLogger
-		}()
-		Logger, _ = logging.New("debug")
-
-		cr := &v1alpha1.RawFRRConfig{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: "any-namespace",
-				Name:      "rawfrrconfig",
-			},
-			Spec: v1alpha1.RawFRRConfigSpec{
-				RawConfig: "some config",
-			},
-		}
-		err := validateRawFRRConfig(cr, "")
-		if err == nil {
-			t.Fatal("expected error with empty operator namespace, but got none")
-		}
-		if !strings.Contains(err.Error(), "not configured") {
-			t.Fatalf("expected error about namespace not configured, got %q", err)
-		}
-	})
 }
