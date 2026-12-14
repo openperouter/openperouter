@@ -744,7 +744,7 @@ deploy-operator-with-olm: export CSV_VERSION=0.0.0
 deploy-operator-with-olm: export KIND_WITH_REGISTRY=true
 deploy-operator-with-olm: bundle kustomize kind clab-cluster load-on-kind deploy-olm build-and-push-bundle-images ## deploys the operator with OLM instead of manifests
 	sed -i 's|image:.*|image: $(CATALOG_IMG)|' operator/config/olm-install/install-resources.yaml
-	sed -i 's#openperouter-system#$(NAMESPACE)#g' operator/config/olm-install/install-resources.yaml
+	sed -i "s#openperouter-system#$(NAMESPACE)#g" operator/config/olm-install/install-resources.yaml
 	$(KUSTOMIZE) build operator/config/olm-install | kubectl apply -f -
 	VERSION=$(CSV_VERSION) NAMESPACE=$(NAMESPACE) hack/wait-for-csv.sh
 
