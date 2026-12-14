@@ -8,3 +8,12 @@ logLevel: info                # debug, info, warn, error
 # controllerMaxReconcileBackoffSeconds: 30
 # ovsRunDir: /var/run/openvswitch
 # ovsSocketPath: unix:/var/run/openvswitch/db.sock
+
+# For Grout, set image to quay.io/openperouter/router:main-grout and datapath to grout.
+# startAfter: [nmstate.service]
+# grout:
+#   testMode: false
+#   tapUnderlay: false
+#   maxMTU: 0
+#   slice: grout.slice
+#   allowedCPUs: "0-6"
