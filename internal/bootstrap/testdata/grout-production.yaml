@@ -1,0 +1,7 @@
+image: quay.io/openperouter/router:main-grout
+datapath: grout
+startAfter:
+  - nmstate.service
+grout:
+  slice: grout.slice
+  allowedCPUs: "0-6"

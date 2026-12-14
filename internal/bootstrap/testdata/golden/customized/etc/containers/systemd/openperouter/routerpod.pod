@@ -4,6 +4,8 @@
 [Unit]
 Description=OpenPERouter FRR Router Pod
 Documentation=https://github.com/openperouter
+Wants=nmstate.service
+After=nmstate.service
 
 [Quadlet]
 DefaultDependencies=false

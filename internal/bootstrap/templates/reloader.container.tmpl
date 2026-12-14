@@ -25,5 +25,6 @@ HealthRetries=3
 HealthOnFailure=kill
 
 [Service]
+ExecStartPre=/usr/bin/mkdir -p /etc/perouter/frr
 Restart=on-failure
 TimeoutStopSec=70

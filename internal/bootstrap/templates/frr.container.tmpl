@@ -4,12 +4,20 @@
 [Unit]
 Description=OpenPERouter FRR Container
 Documentation=https://github.com/openperouter
+{{- if .IsGrout }}
+Requires=grout.service
+After=grout.service
+{{- end }}
 
 [Container]
 Image={{ .Image }}
 Pull=missing
 Pod=routerpod.pod
 ContainerName=frr
+{{- if .IsGrout }}
+Volume=/run/grout:/var/run/grout:z
+Environment=GROUT_SOCK_PATH={{ .GroutSocket }}
+{{- end }}
 AddCapability=CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_ADMIN CAP_KILL
 Environment=TINI_SUBREAPER=true
 Volume=frr-sockets.volume:/var/run/frr:Z

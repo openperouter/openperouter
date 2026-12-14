@@ -11,7 +11,9 @@ import (
 	"io"
 	"math"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +21,8 @@ import (
 )
 
 const (
+	datapathGrout              = "grout"
+	groutSocketEnv             = "GROUT_SOCK_PATH"
 	datapathKernel             = "kernel"
 	maxReconcileBackoffSeconds = math.MaxInt64 / int64(time.Second)
 
@@ -35,10 +39,14 @@ var supportedLogLevels = []string{"debug", "info", "warn", "error"}
 
 // Deployment holds the operator-compatible deployment knobs.
 type Deployment struct {
+	// StartAfter lists host services ordered before the router pod.
+	StartAfter []string `yaml:"startAfter"`
 	// Image is the router image used by the generated Quadlets.
 	Image string `yaml:"image"`
 	// Datapath selects the forwarding implementation.
 	Datapath string `yaml:"datapath"`
+	// Grout configures the optional Grout datapath.
+	Grout GroutConfig `yaml:"grout"`
 	// LogLevel sets the controller log level.
 	LogLevel string `yaml:"logLevel"`
 	// OVSSocketPath is the Unix socket address used to connect to OVS.
@@ -52,6 +60,25 @@ type Deployment struct {
 	// ControllerMaxReconcileBackoffSeconds caps the delay between reconcile retries.
 	ControllerMaxReconcileBackoffSeconds *int64 `yaml:"controllerMaxReconcileBackoffSeconds"`
 }
+
+// GroutConfig controls the optional Grout datapath.
+type GroutConfig struct {
+	// Env overrides environment variables in the Grout container.
+	Env         map[string]string `yaml:"env"`
+	TestMode    bool              `yaml:"testMode"`
+	TapUnderlay bool              `yaml:"tapUnderlay"`
+	MaxMTU      int               `yaml:"maxMTU"`
+	Slice       string            `yaml:"slice"`
+	AllowedCPUs string            `yaml:"allowedCPUs"`
+}
+
+var (
+	groutEnvName    = regexp.MustCompile(`^GROUT_[A-Z0-9_]+$`)
+	groutSocketName = regexp.MustCompile(`^/var/run/grout/[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
+	serviceName     = regexp.MustCompile(`^[A-Za-z0-9_:.@-]+[.]service$`)
+	sliceName       = regexp.MustCompile(`^[A-Za-z0-9_]+(-[A-Za-z0-9_]+)*[.]slice$`)
+	cpuSet          = regexp.MustCompile(`^[0-9]+(-[0-9]+)?([, ]+[0-9]+(-[0-9]+)?)*$`)
+)
 
 // ParseConfig strictly decodes, defaults, and validates a boot configuration.
 func ParseConfig(data []byte) (Deployment, error) {
@@ -84,8 +111,14 @@ func validateConfig(deployment Deployment) error {
 		return err
 	}
 
-	if dp := deployment.Datapath; dp != datapathKernel {
-		return fmt.Errorf("validate: datapath: %q is not supported, only %q", dp, datapathKernel)
+	if deployment.Datapath != datapathKernel && deployment.Datapath != datapathGrout {
+		return fmt.Errorf("validate: datapath: %q is not supported", deployment.Datapath)
+	}
+	if err := validateStartAfter(deployment.StartAfter); err != nil {
+		return err
+	}
+	if err := validateGroutConfig(deployment.Grout); err != nil {
+		return err
 	}
 	if !slices.Contains(supportedLogLevels, deployment.LogLevel) {
 		return fmt.Errorf("validate: logLevel: %q is not supported, expected one of %v",
@@ -109,6 +142,56 @@ func validateConfig(deployment Deployment) error {
 		}
 	}
 	return nil
+}
+
+func validateStartAfter(services []string) error {
+	for _, service := range services {
+		if !serviceName.MatchString(service) || slices.Contains([]string{"grout.service", "openperouter-bootstrap.service", "controller.service", "frr.service", "reloader.service", "routerpod-pod.service", "controllerpod-pod.service", "openperouter-grout-recovery.service"}, service) {
+			return fmt.Errorf("validate: startAfter: invalid dependency %q", service)
+		}
+	}
+	return nil
+}
+
+func validateGroutConfig(grout GroutConfig) error {
+	if grout.MaxMTU < 0 {
+		return errors.New("validate: grout maxMTU must be nonnegative")
+	}
+	if grout.Slice != "" && !sliceName.MatchString(grout.Slice) {
+		return fmt.Errorf("validate: grout slice: invalid slice %q", grout.Slice)
+	}
+	if grout.AllowedCPUs != "" && (grout.Slice == "" || !validCPUSet(grout.AllowedCPUs)) {
+		return errors.New("validate: grout allowedCPUs requires a slice and a CPU list")
+	}
+	for name, value := range grout.Env {
+		if !groutEnvName.MatchString(name) || strings.ContainsAny(value, "\r\n\x00\\\"%$") {
+			return fmt.Errorf("validate: grout.env: invalid assignment for %q", name)
+		}
+	}
+	if socket, ok := grout.Env[groutSocketEnv]; ok && !groutSocketName.MatchString(socket) {
+		return fmt.Errorf("validate: grout.env: %s must name a socket under /var/run/grout", groutSocketEnv)
+	}
+	return nil
+}
+
+func validCPUSet(value string) bool {
+	if !cpuSet.MatchString(value) {
+		return false
+	}
+	for _, entry := range strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' }) {
+		first, last, isRange := strings.Cut(entry, "-")
+		start, err := strconv.ParseInt(first, 10, 32)
+		if err != nil {
+			return false
+		}
+		if isRange {
+			end, err := strconv.ParseInt(last, 10, 32)
+			if err != nil || end < start {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func validateImage(image string) error {
