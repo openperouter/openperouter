@@ -98,8 +98,8 @@ fi
 
 # Test 3: Verify generated services exist
 test_start "Generated systemd services exist"
-if systemctl list-unit-files | grep -q "routerpod-pod.service" && \
-   systemctl list-unit-files | grep -q "controllerpod-pod.service"; then
+if [[ "$(systemctl show -p LoadState --value routerpod-pod.service)" == "loaded" ]] && \
+   [[ "$(systemctl show -p LoadState --value controllerpod-pod.service)" == "loaded" ]]; then
     test_pass "Generated services found"
 else
     test_fail "Generated services not found"
