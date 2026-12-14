@@ -52,7 +52,7 @@ logLevel: info
 			}
 			g.Expect(err).To(Succeed())
 			g.Expect(filepath.Join(root, "etc/containers/systemd/openperouter/controller.container")).To(BeAnExistingFile())
-			g.Expect(filepath.Join(root, "var/lib/openperouter/frr/daemons")).To(BeAnExistingFile())
+			g.Expect(filepath.Join(root, "etc/containers/systemd/openperouter/frr/daemons")).To(BeAnExistingFile())
 			_, err = os.Stat(filepath.Join(root, "var/lib/openperouter/node-config.yaml"))
 			g.Expect(err).To(MatchError(os.ErrNotExist))
 		})

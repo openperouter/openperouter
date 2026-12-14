@@ -37,7 +37,7 @@ vrrpd=no
 # Check /etc/pam.d/frr if you intend to use "vtysh"!
 #
 vtysh_enable=yes
-zebra_options="  -A 127.0.0.1 -s 90000000 --limit-fds 100000"
+zebra_options="  -A 127.0.0.1 -s 90000000 --limit-fds 100000 -K 60 -M dplane_grout"
 bgpd_options="   -A 127.0.0.1 --limit-fds 100000"
 ospfd_options="  -A 127.0.0.1"
 ospf6d_options=" -A ::1"
@@ -78,4 +78,3 @@ MAX_FDS=100000
 # or you can use "all_wrap" for all daemons, e.g. to use perf record:
 #   all_wrap="/usr/bin/perf record --call-graph -"
 # the normal daemon command is added to this at the end.
-
