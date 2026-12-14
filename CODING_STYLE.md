@@ -488,6 +488,7 @@ When reviewing code, pay special attention to:
 - Are credentials and secrets handled securely?
 - Are there any potential security vulnerabilities (injection, DoS, etc.)?
 - Is network isolation properly maintained between VPN tunnels?
+- Do operators / controllers that manage namespace scoped custom resources act only on resources in the OpenPERouter namespace?
 
 ### 3. Testing
 - Are there adequate unit tests for new functionality?
