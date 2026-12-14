@@ -29,7 +29,7 @@ logLevel: info
 		{name: "multiple documents", config: valid + "---\nlogLevel: debug\n", wantErr: "exactly one YAML document"},
 		{name: "missing root", rootPath: "missing", wantErr: "open host root"},
 		{name: "config symlink outside root", config: valid, configLink: true, wantErr: "read boot configuration"},
-		{name: "output symlink outside root", config: valid, outputLink: true, wantErr: "write:"},
+		{name: "output symlink outside root", config: valid, outputLink: true, wantErr: "clear generated output:"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -72,4 +72,31 @@ func setupConfig(t *testing.T, root, config string, symlinkOutside bool) {
 		g.Expect(os.MkdirAll(configDir, 0o755)).To(Succeed())
 	}
 	g.Expect(os.WriteFile(filepath.Join(configDir, "boot.yaml"), []byte(config), 0o600)).To(Succeed())
+}
+
+func TestRunReplacesOwnedOutput(t *testing.T) {
+	g := NewWithT(t)
+	root := t.TempDir()
+	const image = "image: quay.io/openperouter/router:main\n"
+	setupConfig(t, root, image+"datapath: grout\n", false)
+	g.Expect(run(root)).To(Succeed())
+
+	generated := filepath.Join(root, "etc/containers/systemd/openperouter")
+	grout := filepath.Join(generated, "grout.container")
+	stale := filepath.Join(generated, "stale.container")
+	override := filepath.Join(root, "etc/containers/systemd/grout.container.d/local.conf")
+	g.Expect(os.MkdirAll(filepath.Dir(override), 0o755)).To(Succeed())
+	g.Expect(os.WriteFile(stale, nil, 0o644)).To(Succeed())
+	g.Expect(os.WriteFile(override, nil, 0o644)).To(Succeed())
+
+	setupConfig(t, root, image+"datapath: invalid\n", false)
+	g.Expect(run(root)).To(MatchError(ContainSubstring("datapath")))
+	g.Expect(stale).To(BeAnExistingFile())
+	g.Expect(grout).To(BeAnExistingFile())
+
+	setupConfig(t, root, image, false)
+	g.Expect(run(root)).To(Succeed())
+	g.Expect(stale).NotTo(BeAnExistingFile())
+	g.Expect(grout).NotTo(BeAnExistingFile())
+	g.Expect(override).To(BeAnExistingFile())
 }
