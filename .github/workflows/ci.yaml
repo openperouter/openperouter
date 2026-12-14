@@ -274,7 +274,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        deployment: [manifests, helm, operator, systemdmode, hostmode-boot, grout, helm-grout, operator-grout]
+        deployment: [manifests, helm, operator, systemdmode, systemdmode-grout, hostmode-boot, grout, helm-grout, operator-grout]
     steps:
       - name: Free Disk Space
         working-directory: ${{ github.workspace }}
@@ -350,6 +350,7 @@ jobs:
           if [ ${{ matrix.deployment }} = "helm-grout" ]; then MAKE_RULE="grout-deploy-helm"; fi
           if [ ${{ matrix.deployment }} = "grout" ]; then MAKE_RULE="grout-deploy"; fi
           if [ ${{ matrix.deployment }} = "systemdmode" ]; then MAKE_RULE="deploy-hostmode"; fi
+          if [ ${{ matrix.deployment }} = "systemdmode-grout" ]; then MAKE_RULE="deploy-hostmode-grout"; fi
           if [ ${{ matrix.deployment }} = "hostmode-boot" ]; then MAKE_RULE="deploy-hostmode-boot"; fi
           if [ ${{ matrix.deployment }} = "operator" ]; then MAKE_RULE="deploy-operator-with-olm"; IMG_REPO="localhost:5000"; export USE_HTTP=--use-http; export TLS_VERIFY=false; export KUBECONFIG=bin/kubeconfig; fi
           if [ ${{ matrix.deployment }} = "operator-grout" ]; then MAKE_RULE="grout-deploy-operator-with-olm"; IMG_REPO="localhost:5000"; export USE_HTTP=--use-http; export TLS_VERIFY=false; export KUBECONFIG=bin/kubeconfig; fi
@@ -395,6 +396,8 @@ jobs:
             export TEST_ARGS="--systemdmode"
             export GINKGO_ARGS="--label-filter='!grout-only && !podmode-only' --skip='North/south traffic after FRR container restart' --skip='Alpha: Named netns' --skip='Beta: Named netns'"
             make e2etests
+          elif [ ${{ matrix.deployment }} = "systemdmode-grout" ]; then
+            make e2etests TEST_ARGS="--systemdmode --groutmode" GINKGO_ARGS="--label-filter='grout-support || grout-only'"
           elif [ ${{ matrix.deployment }} = "hostmode-boot" ]; then
             make e2etests-hostmode-boot
           elif [ ${{ matrix.deployment }} = "helm-grout" ] || [ ${{ matrix.deployment }} = "grout" ] || [ ${{ matrix.deployment }} = "operator-grout" ]; then

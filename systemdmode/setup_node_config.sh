@@ -49,10 +49,20 @@ nodeIndex:
   index: $NODE_INDEX
 EOF"
 
+    grout_config=""
+    if [[ "${GROUT_TAP_FIXTURE:-false}" == true ]]; then
+        grout_config="datapath: grout
+grout:
+  testMode: true
+  tapUnderlay: true
+  maxMTU: 9500"
+    fi
+
     # Match the documented mode 0600 when creating boot.yaml.
     $CONTAINER_ENGINE_CLI exec "$NODE" bash -c "umask 077 && cat > /var/lib/openperouter/boot.yaml <<EOF
 image: $ROUTER_IMAGE
 logLevel: debug
+$grout_config
 EOF"
 
     log_info "  Configuration file created successfully"

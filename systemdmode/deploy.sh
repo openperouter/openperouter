@@ -40,6 +40,38 @@ load_image_to_node() {
     return 1
 }
 
+verify_grout_tap() {
+    local node="$1"
+
+    $CONTAINER_ENGINE_CLI exec "$node" podman inspect grout | jq -e --arg image "$ROUTER_IMAGE" '
+        .[0] |
+        .ImageName == $image and
+        (.Args | index("--test-mode") != null and index("--verbose") != null and
+            index("--socket-mode") != null and index("0660") != null and
+            index("--socket-owner") != null and index("root:frrvty") != null) and
+        ([
+            "GROUT_FIB4_ALGORITHM=DUMMY",
+            "GROUT_FIB6_ALGORITHM=DUMMY",
+            "GROUT_MAX_MTU=9500",
+            "GROUT_SOCK_PATH=/var/run/grout/grout.sock",
+            "GROUT_OVERRIDE_RP_FILTER=true",
+            "GROUT_MAX_IFACES=128",
+            "GROUT_MEMPOOL_CHUNK_SIZE=16384",
+            "GROUT_MAX_NEXTHOPS=4096",
+            "GROUT_MAX_ROUTES=4096",
+            "GROUT_MAX_FDB_ENTRIES=512",
+            "GROUT_MAX_CONNTRACKS=128",
+            "GROUT_PORT_QUEUE_SIZE=128"
+        ] - .Config.Env | length == 0) and
+        ([.Mounts[].Destination] | index("/dev/hugepages") == null and index("/dev/vfio") == null)
+    ' >/dev/null &&
+    $CONTAINER_ENGINE_CLI exec "$node" podman inspect controller | jq -e '
+        .[0].Args | index("--grout-tap-underlay") != null
+    ' >/dev/null &&
+    $CONTAINER_ENGINE_CLI exec "$node" podman exec grout /bin/sh -c 'test -c /dev/net/tun' &&
+    $CONTAINER_ENGINE_CLI exec "$node" podman exec --user frr frr grcli -e interface show
+}
+
 if [[ $# -lt 1 ]]; then
     log_error "Usage: $0 <kind-cluster-name>"
     log_error "Example: $0 my-cluster"
@@ -76,7 +108,18 @@ for NODE in $NODES; do
     if ! $CONTAINER_ENGINE_CLI exec "$NODE" systemctl restart openperouter-bootstrap.service; then
         log_error "Bootstrap failed on $NODE"
         $CONTAINER_ENGINE_CLI exec "$NODE" journalctl -u openperouter-bootstrap.service --no-pager -n 50 || true
+        if [[ "${GROUT_TAP_FIXTURE:-false}" == true ]]; then
+            $CONTAINER_ENGINE_CLI exec "$NODE" journalctl -u grout.service -u frr.service -u controller.service --no-pager -n 100 || true
+        fi
         exit 1
+    fi
+
+    if [[ "${GROUT_TAP_FIXTURE:-false}" == true ]]; then
+        if ! verify_grout_tap "$NODE"; then
+            log_error "Effective Grout TAP settings differ from the CI profile on $NODE"
+            $CONTAINER_ENGINE_CLI exec "$NODE" podman inspect grout controller
+            exit 1
+        fi
     fi
 
     echo ""
