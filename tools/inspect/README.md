@@ -12,7 +12,7 @@ The `inspect` tool makes debugging OpenPERouter deployments easier by collecting
 | Option                   | Description                                                       | Default                |
 |--------------------------|-------------------------------------------------------------------|------------------------|
 | `--namespace`            | OpenPERouter namespace                                            | `openperouter-system`  |
-| `--additional-namespace` | Namespace to collect core resources and pod logs from; repeat for each namespace | |
+| `--additional-namespace` | Namespace to collect core resources, pod logs and networking from; repeat for each namespace | |
 | `--dest-dir`             | Output directory path                                             | `openperouter-inspect` |
 | `--k8s-client`           | Kubernetes client                                                 | `kubectl`              |
 | `--since`                | Collect pod logs newer then relative duration (e.g.: 5s, 10m, 2h) |                        |
@@ -212,6 +212,10 @@ Under each failed spec's report directory, supplementary artifacts are stored in
 Target names are sanitized to alphanumerics and underscores. Failed discovery or execution is recorded
 without preventing other pod, container, host or PCI targets from being collected. Each execution has
 a bounded timeout and preserves any output produced before failure.
+
+The Grout suite enables FRR-K8s pods and external fabric containers. The hardware-emulation suite adds
+those same targets and node PCI state. Workload namespaces passed to failure hooks are collected by
+`inspect` in every deployment mode.
 
 When hostmode e2e specs fail, `inspect_host` runs on every node in the kind cluster. Its artifacts are copied into the
 failed spec's inspect directory under `HOST_INFO/<node-name>/`, with one subdirectory per Kubernetes node.

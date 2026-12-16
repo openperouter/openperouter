@@ -6,7 +6,6 @@ import (
 	"github.com/onsi/ginkgo/v2"
 	"github.com/openperouter/openperouter/e2etests/pkg/config"
 	"github.com/openperouter/openperouter/e2etests/pkg/k8s"
-	"github.com/openperouter/openperouter/e2etests/pkg/triage"
 	corev1 "k8s.io/api/core/v1"
 	clientset "k8s.io/client-go/kubernetes"
 )
@@ -14,7 +13,6 @@ import (
 var (
 	Updater                 *config.Updater
 	InspectReporter         *k8s.InspectReporter
-	ReportPath              string
 	HostMode                bool
 	GroutMode               bool
 	SkipUnderlayPassthrough bool
@@ -37,18 +35,6 @@ var PodModeOnly = ginkgo.Label("podmode-only")
 var OperatorOnly = ginkgo.Label("operator-only")
 
 func dumpIfFails(cs clientset.Interface, additionalNamespaces ...string) {
-	if GroutMode {
-		triage.DumpIfFails(cs, triage.Config{
-			ReportPath:           ReportPath,
-			GroutMode:            GroutMode,
-			InspectReporter:      InspectReporter,
-			AdditionalNamespaces: additionalNamespaces,
-			CollectFRRK8sPods:    true,
-			CollectFRRContainers: true,
-		})
-		return
-	}
-
 	report := ginkgo.CurrentSpecReport()
 	if !report.Failed() {
 		return
@@ -58,5 +44,15 @@ func dumpIfFails(cs clientset.Interface, additionalNamespaces ...string) {
 }
 
 func DumpPods(name string, pods []*corev1.Pod) {
-	triage.DumpPods(name, pods)
+	ginkgo.GinkgoWriter.Printf("%s pods are:", name)
+	for _, pod := range pods {
+		ginkgo.GinkgoWriter.Printf("Pod %s/%s: %s", pod.Namespace, pod.Name, pod.Status.Phase)
+		ginkgo.GinkgoWriter.Printf("  Node: %s", pod.Spec.NodeName)
+		ginkgo.GinkgoWriter.Printf("  IPs: %v", pod.Status.PodIPs)
+		ginkgo.GinkgoWriter.Printf("  Containers:")
+		for _, c := range pod.Spec.Containers {
+			ginkgo.GinkgoWriter.Printf("    - %s: %s", c.Name, c.Image)
+		}
+		ginkgo.GinkgoWriter.Print("\n")
+	}
 }
