@@ -24,11 +24,12 @@ import (
 var (
 	inspectPath        string
 	nodeLinkConfigPath string
+	reportPath         string
 )
 
 func handleFlags() {
 	flag.StringVar(&executor.Kubectl, "kubectl", "kubectl", "the path for the kubectl binary")
-	flag.StringVar(&ReportPath, "reporterpath", "/tmp", "the path for the reporter")
+	flag.StringVar(&reportPath, "reporterpath", "/tmp", "the path for the reporter")
 	flag.StringVar(&openperouter.Namespace, "openperouter-namespace", openperouter.Namespace, "namespace where OpenPERouter pods run")
 	flag.StringVar(&frrk8s.Namespace, "frrk8s-namespace", frrk8s.Namespace, "namespace where FRR-K8s pods run")
 	flag.StringVar(&inspectPath, "inspect-path", "", "path to the inspect tool")
@@ -66,10 +67,13 @@ var _ = ginkgo.BeforeSuite(func() {
 
 	inspectReporter = k8s.NewInspectReporter(
 		inspectPath,
-		ReportPath,
+		reportPath,
 		executor.Kubectl,
 		openperouter.Namespace,
 		k8s.WithAdditionalNamespaces(frrk8s.Namespace),
+		k8s.WithRouterPods(frrk8s.Namespace, frrk8s.PodLabelSelector, "frr"),
+		k8s.WithRouterContainers(executor.ContainerRuntime, infra.RouterContainerNames...),
+		k8s.WithNodePCIInfo(),
 	)
 
 	ginkgo.By("Waiting for router pods to be ready")

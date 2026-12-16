@@ -21,6 +21,9 @@ const (
 )
 
 var (
+	// RouterContainerNames lists the external fabric routers used by the e2e topology.
+	RouterContainerNames = []string{LeafA, LeafB, LeafSRV6, KindLeaf, KindLeaf2, Spine}
+
 	KindLeaf1Container = frr.Container{
 		Name:       KindLeaf,
 		ConfigPath: "leafkind1",

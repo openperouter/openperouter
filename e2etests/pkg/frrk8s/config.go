@@ -18,10 +18,10 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-var (
-	Namespace           = "frr-k8s-system"
-	frrk8sLabelSelector = "app=frr-k8s"
-)
+// PodLabelSelector identifies the FRR-K8s daemon pods.
+const PodLabelSelector = "app=frr-k8s"
+
+var Namespace = "frr-k8s-system"
 
 // ConfigFromHostSession converts a HostSession object to FRRConfiguration objects.
 // Returns a slice with one configuration for each IP family (IPv4 and/or IPv6).
@@ -106,22 +106,22 @@ func AdvertisePrefixes(prefixes ...string) func(frrConfig *frrk8sapi.FRRConfigur
 }
 
 func Pods(cs clientset.Interface) ([]*corev1.Pod, error) {
-	return k8s.PodsForLabel(cs, Namespace, frrk8sLabelSelector)
+	return k8s.PodsForLabel(cs, Namespace, PodLabelSelector)
 }
 
 func PodForNode(cs clientset.Interface, nodeName string) (*corev1.Pod, error) {
 	pods, err := cs.CoreV1().Pods(Namespace).List(context.TODO(), metav1.ListOptions{
 		FieldSelector: "spec.nodeName=" + nodeName,
-		LabelSelector: frrk8sLabelSelector,
+		LabelSelector: PodLabelSelector,
 	})
 	if err != nil {
 		return nil, err
 	}
 	if len(pods.Items) == 0 {
-		return nil, fmt.Errorf("no pods found with label %s for node %s", frrk8sLabelSelector, nodeName)
+		return nil, fmt.Errorf("no pods found with label %s for node %s", PodLabelSelector, nodeName)
 	}
 	if len(pods.Items) > 1 {
-		return nil, fmt.Errorf("multiple pods found with label %s for node %s", frrk8sLabelSelector, nodeName)
+		return nil, fmt.Errorf("multiple pods found with label %s for node %s", PodLabelSelector, nodeName)
 	}
 	return &pods.Items[0], nil
 }
