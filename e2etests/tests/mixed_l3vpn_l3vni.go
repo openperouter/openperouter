@@ -182,7 +182,7 @@ var _ = Describe("Mixed L3VPN and L3VNI coexistence in different VRFs", Ordered,
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs, testNamespace)
+		dumpIfFails(testNamespace)
 		Expect(infra.LeafAConfig.Reset()).To(Succeed())
 		Expect(infra.LeafSRV6Config.Reset()).To(Succeed())
 		Expect(Updater.CleanButUnderlay()).To(Succeed())

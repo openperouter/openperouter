@@ -59,7 +59,7 @@ var _ = Describe("IS-IS routes", Ordered, GroutSupport, func() {
 		})
 
 		AfterEach(func() {
-			dumpIfFails(cs)
+			dumpIfFails()
 			By("Cleaning all resources")
 			Expect(Updater.CleanAll()).To(Succeed())
 			By("Waiting for all underlays to be deleted")

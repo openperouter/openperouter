@@ -112,7 +112,7 @@ var _ = Describe("Multiple L2VNIs sharing one L3VNI (symmetric IRB)", Ordered, f
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs, testNamespace)
+		dumpIfFails(testNamespace)
 		Expect(infra.LeafAConfig.Reset()).To(Succeed())
 		Expect(infra.LeafBConfig.Reset()).To(Succeed())
 		Expect(Updater.CleanButUnderlay()).To(Succeed())

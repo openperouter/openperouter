@@ -43,7 +43,7 @@ var _ = Describe("Neighbor passwordSecret", Ordered, func() {
 	})
 
 	AfterAll(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 		Expect(k8s.RemoveAllBasicAuthSecrets(cs, openperouter.Namespace)).To(Succeed())
 		Expect(Updater.CleanAll()).To(Succeed())
 

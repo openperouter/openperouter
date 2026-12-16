@@ -102,7 +102,7 @@ var _ = Describe("Data plane continuity during zebra restart", PodModeOnly, Orde
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs, testNamespace)
+		dumpIfFails(testNamespace)
 	})
 
 	AfterAll(func() {

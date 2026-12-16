@@ -111,7 +111,7 @@ var _ = Describe("Alpha: Named netns and kernel objects survive FRR crash", Orde
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 	})
 
 	AfterAll(func() {
@@ -356,7 +356,7 @@ var _ = Describe("Beta: Named netns auto-rebuilds after deletion", Ordered, func
 	const testNamespace = "test-namespace-rebuild"
 
 	AfterEach(func() {
-		dumpIfFails(cs, testNamespace)
+		dumpIfFails(testNamespace)
 		dumpUnderlayVeths(cs, "Beta AfterEach before cleanup")
 		err := Updater.CleanButUnderlay()
 		Expect(err).NotTo(HaveOccurred())
@@ -915,7 +915,7 @@ var _ = Describe("Configuration Resiliency", Ordered, func() {
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 		Expect(Updater.CleanButUnderlay()).To(Succeed())
 
 		Eventually(func(g Gomega) {
@@ -926,7 +926,7 @@ var _ = Describe("Configuration Resiliency", Ordered, func() {
 
 	Context("when resources have invalid node selectors", func() {
 		AfterEach(func() {
-			dumpIfFails(cs)
+			dumpIfFails()
 			badUnderlay := &v1alpha1.Underlay{ObjectMeta: metav1.ObjectMeta{
 				Name: "bad-underlay", Namespace: openperouter.Namespace,
 			}}

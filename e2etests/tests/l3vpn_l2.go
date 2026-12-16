@@ -160,7 +160,7 @@ var _ = Describe("SRV6 routes between bgp and the fabric", Ordered, GroutSupport
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs, testNamespace)
+		dumpIfFails(testNamespace)
 		Expect(infra.LeafSRV6Config.Reset()).To(Succeed())
 		Expect(Updater.CleanButUnderlay()).To(Succeed())
 		Expect(k8s.DeleteNamespace(cs, testNamespace)).To(Succeed())

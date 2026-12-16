@@ -80,7 +80,7 @@ var _ = Describe("Router BGP sessions", Ordered, GroutSupport, func() {
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 		err := Updater.CleanButUnderlay()
 		Expect(err).NotTo(HaveOccurred())
 	})
@@ -583,7 +583,7 @@ var _ = Describe("Underlay external and internal configuration", Ordered, GroutS
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 		Expect(infra.LeafKind1Config.UpdateConfig(nodes, infra.LeafKindConfiguration{})).To(Succeed())
 		Expect(infra.LeafKind2Config.UpdateConfig(nodes, infra.LeafKindConfiguration{})).To(Succeed())
 		err := Updater.CleanAll()
@@ -718,7 +718,7 @@ var _ = Describe("Underlay BFD Configuration", Ordered, GroutSupport, func() {
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 		err := Updater.CleanAll()
 		Expect(err).NotTo(HaveOccurred())
 
@@ -893,7 +893,7 @@ var _ = Describe("Add extra neighbor", Ordered, GroutSupport, func() {
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 	})
 
 	It("adds a neighbor without restarting the router pods", func() {
@@ -1006,7 +1006,7 @@ var _ = Describe("Underlay explicit address family configuration", Ordered, Grou
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 		Expect(infra.LeafKind1Config.UpdateConfig(nodes, infra.LeafKindConfiguration{})).To(Succeed())
 		Expect(infra.LeafKind2Config.UpdateConfig(nodes, infra.LeafKindConfiguration{})).To(Succeed())
 		err := Updater.CleanAll()

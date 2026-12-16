@@ -119,7 +119,7 @@ var _ = Describe("North/south traffic after FRR container restart", Ordered, fun
 		Expect(err).NotTo(HaveOccurred())
 
 		DeferCleanup(func() {
-			dumpIfFails(cs, testNamespace)
+			dumpIfFails(testNamespace)
 			Expect(infra.LeafAConfig.Reset()).To(Succeed())
 			Expect(infra.LeafBConfig.Reset()).To(Succeed())
 			err := Updater.CleanButUnderlay()

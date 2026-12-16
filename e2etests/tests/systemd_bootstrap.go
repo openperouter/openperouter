@@ -17,7 +17,7 @@ import (
 
 var _ = ginkgo.Describe("Systemd bootstrap", ginkgo.Label("systemdmode"), func() {
 	ginkgo.AfterEach(func() {
-		dumpIfFails(k8sclient.New())
+		dumpIfFails()
 	})
 
 	// The systemd lane sets debug in boot.yaml. Seeing debug on the running
