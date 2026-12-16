@@ -49,17 +49,19 @@ only on the VNI's own bridge and never appears on the wire.
 VNI filtering requires **Linux kernel 5.18 or later** for all EVPN VNIs.
 Deployments that use SRv6 only are unaffected.
 
-A node that already runs the previous per-VNI VXLAN model must be reset
-before this version is installed; see [Migrating from the previous
-dataplane](#migrating-from-the-previous-dataplane).
+A node that already runs the previous per-VNI VXLAN model cannot be
+upgraded in place; it must be reset
+before this version is installed; see [Resetting from the previous
+dataplane](#resetting-from-the-previous-dataplane).
 
-## Migrating from the previous dataplane
+## Resetting from the previous dataplane
 
-The VLAN-aware model cannot run side by side with the per-VNI dataplane it
-replaces, and the controller does not migrate anything automatically.
-Migrating is a destructive, one-way reset: the openperouter installation,
-including its custom resources, must be deleted before the new version is
-installed.
+Upgrading from a release with the per-VNI dataplane is not supported: the
+VLAN-aware model cannot run side by side with the per-VNI dataplane it
+replaces, and nothing migrates anything automatically. A reset is a
+destructive, one-way procedure: the openperouter installation,
+including its custom resources, is deleted and every configuration is
+re-created afterwards.
 
 1. Save the custom resources you applied (Underlay, L2VNIs, L3VNIs and the
    rest), for example by exporting them to a manifest directory.
