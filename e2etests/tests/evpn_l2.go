@@ -127,7 +127,7 @@ var _ = Describe("Routes between bgp and the fabric with Underlay in ipv4", Grou
 		nadMaster                                                         string              // Bridge name for NAD (defaults to "br-hs-110")
 	}
 	AfterEach(func() {
-		dumpIfFails(cs, testNamespace)
+		dumpIfFails(testNamespace)
 		Expect(infra.LeafAConfig.Reset()).To(Succeed())
 		Expect(infra.LeafBConfig.Reset()).To(Succeed())
 		err := Updater.CleanButUnderlay()
@@ -456,7 +456,7 @@ var _ = Describe("Disconnected L2VNI east/west traffic", GroutSupport, Ordered, 
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 		err := Updater.CleanButUnderlay()
 		Expect(err).NotTo(HaveOccurred())
 		err = k8s.DeleteNamespace(cs, testNamespace)

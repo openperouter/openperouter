@@ -84,7 +84,7 @@ var _ = Describe("RawFRRConfig", Ordered, func() {
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 		err := Updater.CleanButUnderlay()
 		Expect(err).NotTo(HaveOccurred())
 	})

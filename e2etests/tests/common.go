@@ -6,8 +6,6 @@ import (
 	"github.com/onsi/ginkgo/v2"
 	"github.com/openperouter/openperouter/e2etests/pkg/config"
 	"github.com/openperouter/openperouter/e2etests/pkg/k8s"
-	corev1 "k8s.io/api/core/v1"
-	clientset "k8s.io/client-go/kubernetes"
 )
 
 var (
@@ -37,26 +35,3 @@ var OperatorOnly = ginkgo.Label("operator-only")
 // NonOperatorOnly are tests that only run when the OpenPERouter is not deployed via
 // its operator.
 var NonOperatorOnly = ginkgo.Label("non-operator-only")
-
-func dumpIfFails(cs clientset.Interface, additionalNamespaces ...string) {
-	report := ginkgo.CurrentSpecReport()
-	if !report.Failed() {
-		return
-	}
-
-	InspectReporter.Dump(report.FullText(), additionalNamespaces...)
-}
-
-func DumpPods(name string, pods []*corev1.Pod) {
-	ginkgo.GinkgoWriter.Printf("%s pods are:", name)
-	for _, pod := range pods {
-		ginkgo.GinkgoWriter.Printf("Pod %s/%s: %s", pod.Namespace, pod.Name, pod.Status.Phase)
-		ginkgo.GinkgoWriter.Printf("  Node: %s", pod.Spec.NodeName)
-		ginkgo.GinkgoWriter.Printf("  IPs: %v", pod.Status.PodIPs)
-		ginkgo.GinkgoWriter.Printf("  Containers:")
-		for _, c := range pod.Spec.Containers {
-			ginkgo.GinkgoWriter.Printf("    - %s: %s", c.Name, c.Image)
-		}
-		ginkgo.GinkgoWriter.Print("\n")
-	}
-}

@@ -130,7 +130,7 @@ var _ = Describe("Underlay fabric transit protection", Ordered, func() {
 		})
 
 		AfterEach(func() {
-			dumpIfFails(cs)
+			dumpIfFails()
 			Expect(infra.LeafKind1Config.UpdateConfig(nodes, infra.LeafKindConfiguration{})).To(Succeed())
 			Expect(infra.LeafKind2Config.UpdateConfig(nodes, infra.LeafKindConfiguration{})).To(Succeed())
 			Expect(Updater.CleanButUnderlay()).To(Succeed())
