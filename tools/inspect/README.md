@@ -195,6 +195,24 @@ Host router diagnostics include the same Grout commands, traffic-control state a
 Podman logs include the Grout container; systemd diagnostics include `grout.service` and
 `openperouter-grout-recovery.service`.
 
+## E2E supplementary targets
+
+`InspectReporter` can opt into additional targets without adding test-topology knowledge to these tools:
+`WithRouterPods(namespace, selector, container)` discovers routing pods at failure time,
+`WithRouterContainers(runtime, names...)` selects local containers, and `WithNodePCIInfo()` collects
+`lspci -vvv` and `lspci -k` through the configured node-exec helpers. Router targets run the same
+`router_info` payload with no named-network-namespace override.
+
+Under each failed spec's report directory, supplementary artifacts are stored in:
+
+- `supplementary/pods/<namespace>/<pod>_<container>.log`, with a separate selector discovery log
+- `supplementary/containers/<container>.log`
+- `supplementary/pci/<node>.log`
+
+Target names are sanitized to alphanumerics and underscores. Failed discovery or execution is recorded
+without preventing other pod, container, host or PCI targets from being collected. Each execution has
+a bounded timeout and preserves any output produced before failure.
+
 When hostmode e2e specs fail, `inspect_host` runs on every node in the kind cluster. Its artifacts are copied into the
 failed spec's inspect directory under `HOST_INFO/<node-name>/`, with one subdirectory per Kubernetes node.
 
