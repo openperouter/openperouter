@@ -64,6 +64,15 @@ qdiscs, and Grout version, interfaces, addresses, routes, nexthops and statistic
 Commands run in the router network namespace. Failed Grout commands are recorded without preventing
 the remaining collection.
 
+Each collected namespace also contains `pod_network/<pod>.log`, with network state from the first
+regular container in each pod (containers share the pod network namespace). This includes interfaces,
+addresses, neighbors, link statistics, routes in all tables and bridge forwarding entries. Pod manifests
+remain under `pods/`. Missing namespaces and failed pod executions are recorded without suppressing
+other targets; repeated namespaces are collected only once.
+Namespace availability checks and pod-network discovery calls have a 10-second timeout, and each
+pod-network execution has a 30-second timeout. Commands still running five seconds after termination
+are forcibly killed. Partial network output and failure exit statuses are retained in the logs.
+
 ### Example:
 ```bash
 $ tree /tmp/openperouter-inspect/

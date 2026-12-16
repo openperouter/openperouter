@@ -20,6 +20,8 @@ readonly HOST_NET_CONTAINER="reloader"
 readonly NETNS="perouter"
 # grout device state directory, as mounted in the router infra container
 readonly DEVICE_STATE_DIR="/var/run/grout/device-state"
+readonly DISCOVERY_TIMEOUT="10s"
+readonly POD_NETWORK_TIMEOUT="30s"
 # openperouter system resources to collect
 readonly CORE_RESOURCES=(\
 	"daemonsets" \
@@ -158,6 +160,43 @@ function dump_pod_logs() {
 	done
 }
 
+function dump_pod_network() {
+	local -r ctl="$1"
+	local -r dir="$2"
+	mkdir -p "$dir"
+
+	local pods pod container status=0
+	pods="$(timeout --kill-after=5s "$DISCOVERY_TIMEOUT" \
+		$ctl get pods -o jsonpath='{.items[*].metadata.name}' 2>"$dir/collection.log")" || status=$?
+	if ((status != 0)); then
+		echo "Failed to list pods for network collection with exit status $status" >>"$dir/collection.log"
+		return
+	fi
+
+	for pod in $pods; do
+		{
+			status=0
+			container="$(timeout --kill-after=5s "$DISCOVERY_TIMEOUT" \
+				$ctl get pods "$pod" -o jsonpath='{.spec.containers[0].name}')" || status=$?
+			if ((status != 0)); then
+				echo "Failed to discover container for pod $pod with exit status $status"
+				continue
+			fi
+			if [[ -z "$container" ]]; then
+				echo "No regular container available for pod $pod"
+				continue
+			fi
+			echo "Network namespace of pod $pod, container $container"
+			status=0
+			timeout --kill-after=5s "$POD_NETWORK_TIMEOUT" \
+				$ctl exec -i "$pod" -c "$container" -- bash <"$NET_INFO_SCRIPT" || status=$?
+			if ((status != 0)); then
+				echo "Network collection failed with exit status $status"
+			fi
+		} >"$dir/$pod.log" 2>&1
+	done
+}
+
 function dump_node_info() {
 	local -r ctl="$1"
 	local -r base_dir="$2"
@@ -222,6 +261,7 @@ function dump_namespace() {
 	dump_overview "$ctl" "${namespace_dir}/overview"
 	dump_core_resources_from_ns "$ctl_bin" "$namespace" "$base_dir"
 	dump_pod_logs "$ctl" "${namespace_dir}/pod_logs" "$log_opts"
+	dump_pod_network "$ctl" "${namespace_dir}/pod_network"
 }
 
 function help() {
@@ -236,7 +276,7 @@ Example
 Options:
   --namespace   OpenPERouter system namespace name (default: "openperouter-system")
   --additional-namespace
-                Namespace to collect core resources and pod logs from; may be specified multiple times
+                Namespace to collect resources, pod logs and pod networking from; may be specified multiple times
   --dest-dir    The directory to store artifacts (default: "openperouter-inspect")
   --k8s-client  Kubernetes client binary path (default: "kubectl")
   --since       Collect pod logs newer then relative duration, e.g.: 5s, 10m, 2h.
@@ -267,12 +307,6 @@ if ! command -v "${CTL_BIN}" &> /dev/null; then
 	echo "FATAL: '${CTL_BIN}' command not found" && exit 1
 fi
 
-for namespace in "${NAMESPACE}" "${ADDITIONAL_NAMESPACES[@]}"; do
-	if ! "${CTL_BIN}" get ns "$namespace" &> /dev/null; then
-		echo "FATAL: '$namespace' namespace not found. Make sure KUBECONFIG is set correctly." && exit 1
-	fi
-done
-
 log_opts=""
 if [[ -n $SINCE_DURATION ]]; then
   log_opts="--since $SINCE_DURATION"
@@ -285,10 +319,18 @@ date --rfc-3339=ns > "${ARTIFACTS_DIR}/timestamp"
 	set +e
 	declare -A seen_namespaces=()
 	for namespace in "${NAMESPACE}" "${ADDITIONAL_NAMESPACES[@]}"; do
+		if [[ -z $namespace ]]; then
+			echo "Skipping empty namespace"
+			continue
+		fi
 		if [[ -n ${seen_namespaces[$namespace]+x} ]]; then
 			continue
 		fi
 		seen_namespaces[$namespace]=1
+		if ! timeout --kill-after=5s "$DISCOVERY_TIMEOUT" "${CTL_BIN}" get ns "$namespace"; then
+			echo "Namespace '$namespace' is unavailable; continuing with other targets."
+			continue
+		fi
 		dump_namespace "${CTL_BIN}" "$namespace" "${ARTIFACTS_DIR}" "${log_opts}"
 	done
 	dump_config_resources_from_all_ns "${CTL_BIN}" "${ARTIFACTS_DIR}"
