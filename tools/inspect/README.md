@@ -59,6 +59,11 @@ The OpenPERouter namespace directory structure:
 - `events.yaml` - Events
 - `<resource-name>/` - Per resource directory (CRDs, workloads)
 
+Router diagnostics include FRR state, per-neighbor routes, `rp_filter` sysctls, traffic-control filters and
+qdiscs, and Grout version, interfaces, addresses, routes, nexthops and statistics when `grcli` is installed.
+Commands run in the router network namespace. Failed Grout commands are recorded without preventing
+the remaining collection.
+
 ### Example:
 ```bash
 $ tree /tmp/openperouter-inspect/
@@ -169,12 +174,17 @@ $ make inspect-systemd-mode
   neighbors, interface details and statistics, VRFs, and bridge FDB entries
 - `router/router_info_podman.log` - OpenPERouter router and FRR information collected from the Podman FRR container
 - `router/router_info_crictl.log` - OpenPERouter router and FRR information collected through crictl
+- `router/device_state/` - Saved Grout device-state JSON files from `/run/grout/device-state`, when present
 - `podman/pods.log` and `podman/containers.log` - Podman pod and container state, including stopped containers
 - `podman/logs/<container>.log` - Logs from the last ten minutes for available OpenPERouter Podman containers
 - `systemd/<unit>.status.log` and `systemd/<unit>.journal.log` - Status and journal output for the hostmode
   OpenPERouter systemd units
 - `configs/` - Static configuration resources in YAML form
 - `config_files.log` - Static configuration collection log
+
+Host router diagnostics include the same Grout commands, traffic-control state and `rp_filter` values.
+Podman logs include the Grout container; systemd diagnostics include `grout.service` and
+`openperouter-grout-recovery.service`.
 
 When hostmode e2e specs fail, `inspect_host` runs on every node in the kind cluster. Its artifacts are copied into the
 failed spec's inspect directory under `HOST_INFO/<node-name>/`, with one subdirectory per Kubernetes node.

@@ -18,7 +18,11 @@ function run_command() {
 
 	echo "######## ${description}"
 	echo "$ $*"
-	"$@"
+	local status=0
+	"$@" || status=$?
+	if ((status != 0)); then
+		echo "Command failed with exit status $status" >&2
+	fi
 	echo
 }
 
@@ -90,7 +94,21 @@ run_command "ip vrf" run_router_command ip vrf
 run_command "ip route table all" run_router_command ip route show table all
 run_command "ip -6 route table all" run_router_command ip -6 route show table all
 run_command "bridge fdb show" run_router_command bridge fdb show
+run_command "rp_filter sysctls" run_router_command bash -c \
+	'for f in /proc/sys/net/ipv4/conf/*/rp_filter; do printf "%s = " "$f"; cat "$f"; done'
+run_command "tc filter show" run_router_command tc filter show
+run_command "tc qdisc show" run_router_command tc qdisc show
 echo "###"
+
+if command -v grcli >/dev/null 2>&1; then
+	echo "### Grout info:"
+	run_command "Grout version" run_router_command timeout 10s grcli --version
+	for resource in interface address route nexthop stats; do
+		run_command "grcli $resource show" run_router_command timeout 10s grcli "$resource" show
+	done
+else
+	echo "grcli is not installed; skipping Grout commands"
+fi
 
 if [[ -r /etc/frr/frr.log ]]; then
 	run_command "cat /etc/frr/frr.log" cat /etc/frr/frr.log

@@ -26,6 +26,7 @@ readonly OPENPEROUTER_PODMAN_CONTAINERS=(
 	"controller"
 	"frr"
 	"reloader"
+	"grout"
 )
 readonly HOSTMODE_SYSTEMD_UNITS=(
 	"routerpod-pod.service"
@@ -33,6 +34,8 @@ readonly HOSTMODE_SYSTEMD_UNITS=(
 	"controller.service"
 	"frr.service"
 	"reloader.service"
+	"grout.service"
+	"openperouter-grout-recovery.service"
 )
 
 function run_command() {
@@ -142,6 +145,23 @@ function dump_router_info() {
 		run_router_command "$runtime" "$container_id" "ip route show table all" ip route show table all
 		run_router_command "$runtime" "$container_id" "ip -6 route show table all" ip -6 route show table all
 		run_router_command "$runtime" "$container_id" "bridge fdb show" bridge fdb show
+		run_router_command "$runtime" "$container_id" "rp_filter sysctls" bash -c \
+			'for f in /proc/sys/net/ipv4/conf/*/rp_filter; do printf "%s = " "$f"; cat "$f"; done'
+		run_router_command "$runtime" "$container_id" "tc filter show" tc filter show
+		run_router_command "$runtime" "$container_id" "tc qdisc show" tc qdisc show
+		run_router_command "$runtime" "$container_id" "Grout diagnostics" bash -c '
+			if ! command -v grcli >/dev/null 2>&1; then
+				echo "grcli is not installed; skipping Grout commands"
+				exit 0
+			fi
+			for args in "--version" "interface show" "address show" "route show" "nexthop show" "stats show"; do
+				echo "$ grcli $args"
+				status=0
+				timeout 10s grcli $args || status=$?
+				if ((status != 0)); then
+					echo "Command failed with exit status $status" >&2
+				fi
+			done'
 		run_router_command "$runtime" "$container_id" "cat /etc/frr/frr.log" cat /etc/frr/frr.log
 		echo "###"
 	} >"$output_file" 2>&1
@@ -249,6 +269,21 @@ function dump_config_files() {
 	} >"$base_dir/config_files.log" 2>&1
 }
 
+function dump_device_state() {
+	local -r state_dir="/run/grout/device-state"
+	if [[ ! -d "$state_dir" ]]; then
+		return
+	fi
+	mkdir -p "$ARTIFACTS_DIR/router/device_state"
+	{
+		local file
+		for file in "$state_dir"/*.json; do
+			[[ -f "$file" ]] || continue
+			run_command "copy $file" cp "$file" "$ARTIFACTS_DIR/router/device_state/"
+		done
+	} >"$ARTIFACTS_DIR/router/device_state.log" 2>&1
+}
+
 ARTIFACTS_DIR=${ARTIFACTS_DIR:-"/openperouter-inspect-host"}
 ROUTER_CONTAINER=${ROUTER_CONTAINER:-"frr"}
 CONF_DIR=${CONF_DIR:-"/var/lib/openperouter"}
@@ -256,6 +291,7 @@ CONF_DIR=${CONF_DIR:-"/var/lib/openperouter"}
 mkdir -p "$ARTIFACTS_DIR"
 
 dump_root_network_info "$ARTIFACTS_DIR/root_network"
+dump_device_state
 
 if command -v podman >/dev/null 2>&1; then
 	if podman info >/dev/null 2>&1; then
