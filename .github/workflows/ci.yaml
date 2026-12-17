@@ -403,11 +403,11 @@ jobs:
           elif [ ${{ matrix.deployment }} = "helm-grout" ] || [ ${{ matrix.deployment }} = "grout" ]; then
             make e2etests GINKGO_ARGS="--label-filter='grout-support || grout-only'" TEST_ARGS="--groutmode"
           elif [ ${{ matrix.deployment }} = "operator-grout" ]; then
-            make e2etests GINKGO_ARGS="--label-filter='grout-support || grout-only || operator-only'" TEST_ARGS="--groutmode"
+            make e2etests GINKGO_ARGS="--label-filter='(grout-support || grout-only || operator-only) && !non-operator-only'" TEST_ARGS="--groutmode"
           elif [ ${{ matrix.deployment }} = "helm" ]; then
             make e2etests GINKGO_ARGS="--label-filter='!systemdmode && !grout-only && !operator-only'"
           elif [ ${{ matrix.deployment }} = "operator" ]; then
-            make e2etests GINKGO_ARGS="--label-filter='!systemdmode && !grout-only && !router-mac'"
+            make e2etests GINKGO_ARGS="--label-filter='!systemdmode && !grout-only && !router-mac && !non-operator-only'"
           else
             make e2etests GINKGO_ARGS="--label-filter='!systemdmode && !grout-only && !router-mac && !operator-only'"
           fi
