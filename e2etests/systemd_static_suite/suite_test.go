@@ -15,7 +15,6 @@ import (
 	"github.com/openperouter/openperouter/e2etests/pkg/k8s"
 	"github.com/openperouter/openperouter/e2etests/pkg/k8sclient"
 	"github.com/openperouter/openperouter/e2etests/pkg/openperouter"
-	clientset "k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 )
@@ -77,12 +76,3 @@ var _ = ginkgo.BeforeSuite(func() {
 var _ = ginkgo.AfterSuite(func() {
 	Expect(executor.TeardownNodeExec()).NotTo(HaveOccurred())
 })
-
-func dumpIfFails(cs clientset.Interface, additionalNamespaces ...string) {
-	report := ginkgo.CurrentSpecReport()
-	if !report.Failed() {
-		return
-	}
-
-	inspectReporter.Dump(report.FullText(), additionalNamespaces...)
-}

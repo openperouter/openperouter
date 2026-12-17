@@ -97,7 +97,7 @@ var _ = Describe("HWEmulation", Ordered, GroutSupport, func() {
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs, testNamespace)
+		dumpIfFails(testNamespace)
 		Expect(Updater.CleanButUnderlay()).To(Succeed())
 		Expect(infra.LeafAConfig.Reset()).To(Succeed())
 		Expect(infra.LeafBConfig.Reset()).To(Succeed())

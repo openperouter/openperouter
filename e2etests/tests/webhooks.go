@@ -9,23 +9,18 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/openperouter/openperouter/api/v1alpha1"
 	"github.com/openperouter/openperouter/e2etests/pkg/config"
-	"github.com/openperouter/openperouter/e2etests/pkg/k8sclient"
 	"github.com/openperouter/openperouter/e2etests/pkg/openperouter"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	clientset "k8s.io/client-go/kubernetes"
 )
 
 var _ = Describe("Webhooks", GroutSupport, func() {
-	var cs clientset.Interface
-
 	BeforeEach(func() {
-		cs = k8sclient.New()
 		err := Updater.CleanAll()
 		Expect(err).NotTo(HaveOccurred())
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 		err := Updater.CleanAll()
 		Expect(err).NotTo(HaveOccurred())
 	})

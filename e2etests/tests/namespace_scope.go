@@ -53,7 +53,7 @@ var _ = Describe("OpenPERouter operator ignores resources in tenant namespaces",
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs, testNamespace)
+		dumpIfFails(testNamespace)
 
 		By(fmt.Sprintf("Deleting namespace %s", testNamespace))
 		Expect(k8s.DeleteNamespace(cs, testNamespace)).To(Succeed())
@@ -119,7 +119,7 @@ var _ = Describe("OpenPERouter ignores resources in tenant namespaces", Ordered,
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs, testNamespace)
+		dumpIfFails(testNamespace)
 
 		By(fmt.Sprintf("Deleting namespace %s", testNamespace))
 		Expect(k8s.DeleteNamespace(cs, testNamespace)).To(Succeed())

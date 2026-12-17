@@ -6,113 +6,140 @@ trigger: triage e2e, triage test failure, analyze test logs, why did the test fa
 
 # Triage e2e test failures
 
-When e2e tests fail, each failed test dumps the full cluster state into a subdirectory under the reporterpath. When running via `make e2etests`, the reporterpath is `/tmp/kind_logs`.
+InspectReporter collects failed-spec diagnostics under `--reporterpath` (normally
+`/tmp/kind_logs` with the make targets). Each directory is the spec's full name
+with runs of non-alphanumeric characters replaced by `_`.
 
-## Step 1: Find the failed test directories
+Collection is best effort. Check collection errors before treating an absent
+artifact or empty command output as evidence of a missing resource or route.
 
-List the subdirectories under `/tmp/kind_logs` (or the reporterpath the user provides). Each subdirectory corresponds to a failed test — the directory name is the sanitized test name (non-alphanumeric characters replaced with `_`).
+## Artifact layout
 
-## Step 2: Understand the directory structure
+### Kubernetes state
 
-Each failed test directory contains these files:
+- `inspect.log`: collection progress and failures, including unavailable namespaces.
+- `nodes.yaml`: Kubernetes Node objects.
+- `<namespace>/events.yaml`: namespace events.
+- `<namespace>/overview/all.log`: resource overview.
+- `<namespace>/pods/<pod>.yaml`: pod manifest and status.
+- `<namespace>/pod_logs/<pod>_<container>.log`: recent container logs; previous
+  logs have a `_previous.log` suffix.
+- `<namespace>/<resource>/<name>.yaml`: resources such as `underlays`, `l2vnis`,
+  `l3vnis`, `l3vpns`, `l3passthroughs`, `rawfrrconfigs`, `frrconfigurations`,
+  and `routernodeconfigurationstatuses`.
 
-### Kubernetes state (from k8sreporter)
+Suite flags configure the OpenPERouter and FRR-K8s namespaces. Tests forward
+their workload namespaces through the failure hook. Configuration CRs are
+collected across namespaces.
 
-| File | Content |
-|---|---|
-| `nodes.log` | JSON dump of all Kubernetes Node objects |
-| `events.log` | JSON dump of Kubernetes events from `openperouter-system` and `frr-k8s-system` namespaces |
-| `<namespace>_<podname>_pods_specs.log` | JSON dump of full Pod spec for each pod in the watched namespaces |
-| `<namespace>_<podname>_pods_logs.log` | Container logs (current + previous, last 10 minutes) for each pod |
-| `UnderlayList.log` | JSON dump of all Underlay CRD instances |
-| `L3VNIList.log` | JSON dump of all L3VNI CRD instances |
-| `L2VNIList.log` | JSON dump of all L2VNI CRD instances |
-| `L3VPNList.log` | JSON dump of all L3VPN CRD instances |
-| `L3PassthroughList.log` | JSON dump of all L3Passthrough CRD instances |
-| `RawFRRConfigList.log` | JSON dump of all RawFRRConfig CRD instances |
-| `RouterNodeConfigurationStatusList.log` | JSON dump of all RouterNodeConfigurationStatus CRD instances |
-| `FRRConfigurationList.log` | JSON dump of all FRRConfiguration CRD instances |
+### Router and workload state
 
-### FRR state (from dumpFRRInfo)
+- `node_info/<node>/router_info.log`: pod-mode FRR and Grout diagnostics.
+- `node_info/<node>/root_netns_info.log`: node networking through the reloader.
+- `node_info/<node>/router_netns_info.log`: router network namespace state.
+- `node_info/<node>/device_state/<interface>.json`: saved Grout device state.
+- `<namespace>/pod_network/<pod>.log`: shared pod network namespace through the
+  first regular container, including interfaces, addresses, neighbors, link
+  statistics, bridge FDB and all routing tables. Check `pod_network/collection.log`
+  if pod discovery failed.
 
-Files named `frrdump-<name>.log` where `<name>` is a router pod, frr-k8s pod, or clab leaf container. Each contains:
-- FRR version, running config
-- BGP summary, neighbor state, advertised routes per neighbor
-- IPv4/IPv6/EVPN routing tables
-- Interface info, ip link/address/neigh, bridge FDB
-- VRF info, all routing tables
-- Optionally frr.log (from clab leaf containers)
+Router logs include FRR config, BGP summaries and per-neighbor routes,
+IPv4/IPv6/VPN/EVPN routes, ISIS, interfaces, `rp_filter`, traffic-control state,
+and Grout version/interfaces/addresses/routes/nexthops/statistics when available.
+A failed Grout command is distinct from an absent `grcli` binary.
 
-### Workload pod network info (from dumpWorkloadInfo)
+### Hostmode and static systemd suites
 
-| File | Content |
-|---|---|
-| `pod-list-namespace-<ns>.log` | YAML list of all pods in the namespace |
-| `pod-container-dump-<ns>-<podname>.log` | Network diagnostics from inside the pod: ip link, address, neigh, routes |
+`HOST_INFO/<node>/` contains the self-contained `inspect_host` artifacts:
 
-### Hostmode only (from dumpPodmanInfo)
+- `router/router_info_podman.log` or `router/router_info_crictl.log`: router state
+  from the host-managed FRR container, including Grout diagnostics.
+- `router/device_state/`: saved Grout device-state JSON files, when present.
+- `podman/pods.log`, `podman/containers.log`, `podman/logs/<container>.log`:
+  runtime state and recent logs, including Grout.
+- `systemd/<unit>.status.log` and `<unit>.journal.log`: service state and logs,
+  including `grout.service` and `openperouter-grout-recovery.service`.
+- `root_network/`: node network state.
+- `config_files.log` and `configs/`: static configuration collection and YAMLs.
 
-| File | Content |
-|---|---|
-| `podmandump.log` | Podman pods, containers, and last 10 minutes of container logs from each node |
+Host and Kubernetes collection run independently. Host execution or copy errors
+are also reported in Ginkgo output; available partial artifacts are copied.
 
-## Step 3: Triage approach
+### Supplementary e2e targets
 
-1. **Start with the test name** — the directory name tells you which test failed. Map it back to a test in `e2etests/tests/`.
-2. **Check events.log** — look for warnings, errors, failed scheduling, crashloops, or image pull failures.
-3. **Check pod logs** — look at `*_pods_logs.log` files for the controller and router pods for errors or panics.
-4. **Check pod specs** — look at `*_pods_specs.log` for pods in CrashLoopBackOff, not Ready, or missing containers.
-5. **Check CRD state** — compare `UnderlayList.log`, `L3VNIList.log`,
-   `L2VNIList.log`, `L3VPNList.log`, `L3PassthroughList.log`, and
-   `RawFRRConfigList.log` against what the test expected to configure. Check
-   `RouterNodeConfigurationStatusList.log` for failed resources and degraded
-   router nodes.
-6. **Check FRR state** — the `frrdump-*.log` files are critical. Look for:
-   - BGP sessions not established (check `show bgp vrf all summary` section)
-   - Missing routes in the routing tables
-   - Wrong or missing FRR running config
-   - EVPN routes not propagated (`show bgp l2vpn evpn` section)
-   - Missing bridge FDB entries
-7. **Check workload pods** — `pod-container-dump-*.log` files show the network state inside test workloads. Look for missing routes or addresses.
-8. **In hostmode** — also check `podmandump.log` for podman container crashes or missing containers.
+Grout and hardware-emulation suites also collect:
+
+- `supplementary/pods/<namespace>/<pod>_<container>.log`: FRR-K8s router state.
+  A selector-specific `_discovery.log` records discovery results or errors.
+- `supplementary/containers/<container>.log`: external fabric router state.
+- `supplementary/pci/<node>.log`: PCI devices and bound drivers, hardware suite
+  only, through the node-exec helper rather than a local container runtime.
+
+Supplementary namespace, pod and container names use the same sanitization as
+test names. Failed targets preserve partial output and do not block later targets.
+
+## Triage approach
+
+1. Map the failed spec name to `e2etests/tests/`, `hw_emulation_suite/`, or
+   `systemd_static_suite/`.
+2. Check `inspect.log`, supplementary discovery logs and Ginkgo output for
+   collection errors before interpreting missing artifacts.
+3. Check `<namespace>/events.yaml`, `pods/` and `pod_logs/` for scheduling,
+   image, readiness or crash failures.
+4. Compare `<namespace>/<resource>/` against the expected CR configuration,
+   including `routernodeconfigurationstatuses` for degraded nodes.
+5. Check router logs in `node_info/`, `HOST_INFO/` and `supplementary/` for BGP
+   session state, missing routes, FRR configuration, EVPN propagation and FDB state.
+6. Check workload `pod_network/` logs for missing addresses or routes.
+7. For Grout, compare CLI state, saved device state and traffic-control state.
+   On hardware check PCI drivers; on systemd check Grout and recovery journals.
 
 ## Example
 
-For a failed test `L3VNI - VRF Traffic - should allow traffic between pods in the same VRF`:
+A pod-mode Grout failure involving namespace `l3vni-test` might contain:
 
 ```text
-/tmp/kind_logs/
-  L3VNI___VRF_Traffic___should_allow_traffic_between_pods_in_the_same_VRF/
-    nodes.log
-    events.log
-    openperouter-system_router-abcde_pods_specs.log
-    openperouter-system_router-abcde_pods_logs.log
-    openperouter-system_controller-manager-xyz_pods_specs.log
-    openperouter-system_controller-manager-xyz_pods_logs.log
-    frr-k8s-system_frr-k8s-daemon-f88qn_pods_specs.log
-    frr-k8s-system_frr-k8s-daemon-f88qn_pods_logs.log
-    UnderlayList.log
-    L3VNIList.log
-    L2VNIList.log
-    L3VPNList.log
-    L3PassthroughList.log
-    RawFRRConfigList.log
-    RouterNodeConfigurationStatusList.log
-    FRRConfigurationList.log
-    frrdump-pe-kind-worker.log
-    frrdump-pe-kind-control-plane.log
-    frrdump-clab-kind-leafA.log
-    frrdump-frr-k8s-daemon-f88qn.log
-    pod-list-namespace-l3vni-test.log
-    pod-container-dump-l3vni-test-pod1.log
-    pod-container-dump-l3vni-test-pod2.log
+/tmp/kind_logs/<sanitized-spec-name>/
+  inspect.log
+  nodes.yaml
+  openperouter-system/
+    events.yaml
+    pods/router-abcde.yaml
+    pod_logs/router-abcde_frr.log
+    l3vnis/test.yaml
+  frr-k8s-system/
+    events.yaml
+    frrconfigurations/test.yaml
+  node_info/pe-kind-worker/router_info.log
+  l3vni-test/
+    pods/pod1.yaml
+    pod_network/pod1.log
+    pod_network/pod2.log
+  supplementary/
+    containers/clab_kind_leafA.log
+    pods/frr_k8s_system/frr_k8s_daemon_f88qn_frr.log
 ```
 
 A typical triage flow for this test:
-1. Read `events.log` — are all pods running? Any scheduling or image issues?
-2. Read `openperouter-system_router-*_pods_logs.log` — did the controller configure the VRF correctly?
-3. Read `L3VNIList.log` — is the L3VNI CRD created with the right VNI and VRF?
-4. Read `FRRConfigurationList.log` — did frr-k8s get the expected FRRConfiguration?
-5. Read `frrdump-pe-kind-worker.log` — is the BGP session up? Are VRF routes present? Check `show bgp vrf all summary` and `show ip route`.
-6. Read `frrdump-clab-kind-leafA.log` — is the leaf seeing EVPN routes from the router? Check `show bgp l2vpn evpn`.
-7. Read `pod-container-dump-l3vni-test-pod1.log` — does the pod have the right IP and routes inside its netns?
+
+1. Read `inspect.log`, supplementary discovery logs and Ginkgo output. Did
+   collection succeed for the resources and targets being investigated?
+2. Read `openperouter-system/events.yaml`, `l3vni-test/events.yaml` and the
+   corresponding `pods/` manifests. Are all pods running? Any scheduling,
+   image or readiness issues?
+3. Read the controller logs under `openperouter-system/pod_logs/` and
+   `node_info/pe-kind-worker/router_info.log`. Did the controller configure
+   the expected VRF, and does it exist on the router?
+4. Read `openperouter-system/l3vnis/test.yaml`. Does the L3VNI resource have
+   the expected VNI and VRF? If the test creates it in another namespace,
+   use that namespace's `l3vnis/` directory.
+5. Read `frr-k8s-system/frrconfigurations/test.yaml`. Did FRR-K8s receive the
+   expected configuration?
+6. Read `node_info/pe-kind-worker/router_info.log` and
+   `supplementary/pods/frr_k8s_system/frr_k8s_daemon_f88qn_frr.log`.
+   Are the BGP sessions up and the expected VRF routes present? Check the
+   `show bgp vrf all summary` and route output.
+7. Read `supplementary/containers/clab_kind_leafA.log`. Is the leaf seeing
+   EVPN routes from the router? Check `show bgp l2vpn evpn`.
+8. Read `l3vni-test/pod_network/pod1.log` and `pod2.log` in the same directory.
+   Do the workload network namespaces have the expected IP addresses and routes?

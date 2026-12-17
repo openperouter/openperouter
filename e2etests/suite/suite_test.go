@@ -27,12 +27,13 @@ var (
 	inspectPath        string
 	nodeLinkConfigPath string
 	nodeExecImage      string
+	reportPath         string
 )
 
 // handleFlags sets up all flags and parses the command line.
 func handleFlags() {
 	flag.StringVar(&executor.Kubectl, "kubectl", "kubectl", "the path for the kubectl binary")
-	flag.StringVar(&tests.ReportPath, "reporterpath", "/tmp", "the path for the reporter")
+	flag.StringVar(&reportPath, "reporterpath", "/tmp", "the path for the reporter")
 	flag.BoolVar(&tests.HostMode, "systemdmode", false, "tells if openperouter is running on the host")
 	flag.BoolVar(&tests.GroutMode, "groutmode", false, "tells if openperouter is running with grout dataplane")
 	flag.BoolVar(&tests.SkipUnderlayPassthrough, "skip-underlay-passthrough", false, "skip creating underlay in passthrough tests")
@@ -80,9 +81,15 @@ var _ = ginkgo.BeforeSuite(func() {
 		inspectHostPath := filepath.Join(filepath.Dir(inspectPath), "inspect_host")
 		options = append(options, k8s.WithHostInspection(inspectHostPath, executor.ContainerRuntime))
 	}
+	if tests.GroutMode {
+		options = append(options,
+			k8s.WithRouterPods(frrk8s.Namespace, frrk8s.PodLabelSelector, "frr"),
+			k8s.WithRouterContainers(executor.ContainerRuntime, infra.RouterContainerNames...),
+		)
+	}
 	tests.InspectReporter = k8s.NewInspectReporter(
 		inspectPath,
-		tests.ReportPath,
+		reportPath,
 		executor.Kubectl,
 		openperouter.Namespace,
 		options...,

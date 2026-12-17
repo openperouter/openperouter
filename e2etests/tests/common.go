@@ -6,15 +6,11 @@ import (
 	"github.com/onsi/ginkgo/v2"
 	"github.com/openperouter/openperouter/e2etests/pkg/config"
 	"github.com/openperouter/openperouter/e2etests/pkg/k8s"
-	"github.com/openperouter/openperouter/e2etests/pkg/triage"
-	corev1 "k8s.io/api/core/v1"
-	clientset "k8s.io/client-go/kubernetes"
 )
 
 var (
 	Updater                 *config.Updater
 	InspectReporter         *k8s.InspectReporter
-	ReportPath              string
 	HostMode                bool
 	GroutMode               bool
 	SkipUnderlayPassthrough bool
@@ -35,28 +31,3 @@ var PodModeOnly = ginkgo.Label("podmode-only")
 // OperatorOnly are tests that only run when the OpenPERouter is deployed via
 // its operator.
 var OperatorOnly = ginkgo.Label("operator-only")
-
-func dumpIfFails(cs clientset.Interface, additionalNamespaces ...string) {
-	if GroutMode {
-		triage.DumpIfFails(cs, triage.Config{
-			ReportPath:           ReportPath,
-			GroutMode:            GroutMode,
-			InspectReporter:      InspectReporter,
-			AdditionalNamespaces: additionalNamespaces,
-			CollectFRRK8sPods:    true,
-			CollectFRRContainers: true,
-		})
-		return
-	}
-
-	report := ginkgo.CurrentSpecReport()
-	if !report.Failed() {
-		return
-	}
-
-	InspectReporter.Dump(report.FullText(), additionalNamespaces...)
-}
-
-func DumpPods(name string, pods []*corev1.Pod) {
-	triage.DumpPods(name, pods)
-}

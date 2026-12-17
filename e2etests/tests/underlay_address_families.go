@@ -141,7 +141,7 @@ var runUnderlayTests = func(af ipfamily.Family, underlay v1alpha1.Underlay) {
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 		err := Updater.CleanButUnderlay()
 		Expect(err).NotTo(HaveOccurred())
 

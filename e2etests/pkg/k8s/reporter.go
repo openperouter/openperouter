@@ -33,6 +33,9 @@ type InspectReporter struct {
 	containerRuntime     string
 	namespace            string
 	additionalNamespaces []string
+	routerPods           []routerPodTarget
+	routerContainers     []routerContainerTarget
+	collectNodePCI       bool
 }
 
 // NewInspectReporter creates an inspect collector for failed e2e specs.
@@ -74,6 +77,7 @@ func (r *InspectReporter) Dump(testName string, testNamespaces ...string) {
 	if r.inspectHostPath != "" || r.containerRuntime != "" {
 		r.dumpHostInfo(outputPath)
 	}
+	r.dumpSupplementaryInfo(outputPath)
 }
 
 func (r *InspectReporter) dumpKubernetesInfo(outputPath string, testNamespaces []string) {

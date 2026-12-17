@@ -128,15 +128,19 @@ type nodeExecutor struct {
 	nodeName string
 }
 
-func ForNode(nodeName string) Executor {
+func ForNode(nodeName string) ExecutorWithContext {
 	return &nodeExecutor{nodeName: nodeName}
 }
 
 func (e *nodeExecutor) Exec(cmd string, args ...string) (string, error) {
+	return e.CommandContext(context.Background(), cmd, args...)
+}
+
+func (e *nodeExecutor) CommandContext(ctx context.Context, cmd string, args ...string) (string, error) {
 	if Kubectl == "" {
 		return "", errors.New("the kubectl parameter is not set")
 	}
-	podName, err := helperPodForNode(e.nodeName)
+	podName, err := helperPodForNode(ctx, e.nodeName)
 	if err != nil {
 		return "", err
 	}
@@ -150,7 +154,9 @@ func (e *nodeExecutor) Exec(cmd string, args ...string) (string, error) {
 		"--net",
 		cmd}
 	fullargs := append(nsenterArgs, args...)
-	out, err := exec.Command(Kubectl, fullargs...).CombinedOutput()
+	command := exec.CommandContext(ctx, Kubectl, fullargs...)
+	command.WaitDelay = time.Second
+	out, err := command.CombinedOutput()
 	if err != nil {
 		return string(out), fmt.Errorf("exec on node via pod %s/%s failed: %w. Output: %s",
 			forNodeNamespace, podName, err, string(out))
@@ -158,9 +164,12 @@ func (e *nodeExecutor) Exec(cmd string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-func helperPodForNode(nodeName string) (string, error) {
+func helperPodForNode(ctx context.Context, nodeName string) (string, error) {
+	if forNodeClient == nil {
+		return "", errors.New("node-exec-helper is not configured")
+	}
 	pods, err := forNodeClient.CoreV1().Pods(forNodeNamespace).List(
-		context.Background(),
+		ctx,
 		metav1.ListOptions{LabelSelector: nodeExecHelperLabel},
 	)
 	if err != nil {

@@ -125,7 +125,7 @@ var _ = Describe("IPv6 VTEP", Ordered, func() {
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs, testNamespace)
+		dumpIfFails(testNamespace)
 		Expect(infra.LeafAConfig.Reset()).To(Succeed())
 		Expect(infra.LeafBConfig.Reset()).To(Succeed())
 		err := Updater.CleanButUnderlay()

@@ -24,7 +24,7 @@ var _ = Describe("L3VNI router MAC", Label("router-mac"), PodModeOnly, func() {
 		cs := k8sclient.New()
 		Expect(Updater.CleanAll()).To(Succeed())
 		DeferCleanup(func() { Expect(Updater.CleanAll()).To(Succeed()) })
-		DeferCleanup(func() { dumpIfFails(cs) })
+		DeferCleanup(func() { dumpIfFails() })
 
 		vnis := []v1alpha1.L3VNI{
 			{

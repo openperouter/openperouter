@@ -205,7 +205,7 @@ var _ = Describe("SR-IOV L2Trunk", Ordered, QEMUSupport, GroutSupport, func() {
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs, l2trunkTestNS)
+		dumpIfFails(l2trunkTestNS)
 	})
 
 	It("should bind the trunk VF to grout and carry both L2VNIs on it", func() {

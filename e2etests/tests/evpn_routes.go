@@ -214,7 +214,7 @@ func evpnRoutesOverUnderlay(params evpnUnderlayParams) {
 
 	Context("with vnis", func() {
 		AfterEach(func() {
-			dumpIfFails(cs)
+			dumpIfFails()
 			err := Updater.CleanButUnderlay()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(infra.LeafAConfig.Reset()).To(Succeed())
@@ -329,7 +329,7 @@ func evpnRoutesOverUnderlay(params evpnUnderlayParams) {
 		})
 
 		AfterEach(func() {
-			dumpIfFails(cs)
+			dumpIfFails()
 			err := Updater.CleanButUnderlay()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(infra.LeafAConfig.Reset()).To(Succeed())
@@ -430,7 +430,7 @@ func evpnRoutesOverUnderlay(params evpnUnderlayParams) {
 		})
 
 		AfterEach(func() {
-			dumpIfFails(cs, testNamespace)
+			dumpIfFails(testNamespace)
 		})
 
 		DescribeTable("should be able to reach the hosts from the test pod and vice versa", func(
@@ -593,7 +593,7 @@ var _ = Describe("Routes between bgp and the fabric with iBGP testing e2e integr
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs, testNamespace)
+		dumpIfFails(testNamespace)
 
 		By("Deleting the test namespace")
 		err := k8s.DeleteNamespace(cs, testNamespace)

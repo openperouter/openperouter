@@ -12,7 +12,7 @@ The `inspect` tool makes debugging OpenPERouter deployments easier by collecting
 | Option                   | Description                                                       | Default                |
 |--------------------------|-------------------------------------------------------------------|------------------------|
 | `--namespace`            | OpenPERouter namespace                                            | `openperouter-system`  |
-| `--additional-namespace` | Namespace to collect core resources and pod logs from; repeat for each namespace | |
+| `--additional-namespace` | Namespace to collect core resources, pod logs and networking from; repeat for each namespace | |
 | `--dest-dir`             | Output directory path                                             | `openperouter-inspect` |
 | `--k8s-client`           | Kubernetes client                                                 | `kubectl`              |
 | `--since`                | Collect pod logs newer then relative duration (e.g.: 5s, 10m, 2h) |                        |
@@ -58,6 +58,20 @@ The OpenPERouter namespace directory structure:
 - `namespace.yaml` - Namespace state
 - `events.yaml` - Events
 - `<resource-name>/` - Per resource directory (CRDs, workloads)
+
+Router diagnostics include FRR state, per-neighbor routes, `rp_filter` sysctls, traffic-control filters and
+qdiscs, and Grout version, interfaces, addresses, routes, nexthops and statistics when `grcli` is installed.
+Commands run in the router network namespace. Failed Grout commands are recorded without preventing
+the remaining collection.
+
+Each collected namespace also contains `pod_network/<pod>.log`, with network state from the first
+regular container in each pod (containers share the pod network namespace). This includes interfaces,
+addresses, neighbors, link statistics, routes in all tables and bridge forwarding entries. Pod manifests
+remain under `pods/`. Missing namespaces and failed pod executions are recorded without suppressing
+other targets; repeated namespaces are collected only once.
+Namespace availability checks and pod-network discovery calls have a 10-second timeout, and each
+pod-network execution has a 30-second timeout. Commands still running five seconds after termination
+are forcibly killed. Partial network output and failure exit statuses are retained in the logs.
 
 ### Example:
 ```bash
@@ -169,12 +183,39 @@ $ make inspect-systemd-mode
   neighbors, interface details and statistics, VRFs, and bridge FDB entries
 - `router/router_info_podman.log` - OpenPERouter router and FRR information collected from the Podman FRR container
 - `router/router_info_crictl.log` - OpenPERouter router and FRR information collected through crictl
+- `router/device_state/` - Saved Grout device-state JSON files from `/run/grout/device-state`, when present
 - `podman/pods.log` and `podman/containers.log` - Podman pod and container state, including stopped containers
 - `podman/logs/<container>.log` - Logs from the last ten minutes for available OpenPERouter Podman containers
 - `systemd/<unit>.status.log` and `systemd/<unit>.journal.log` - Status and journal output for the hostmode
   OpenPERouter systemd units
 - `configs/` - Static configuration resources in YAML form
 - `config_files.log` - Static configuration collection log
+
+Host router diagnostics include the same Grout commands, traffic-control state and `rp_filter` values.
+Podman logs include the Grout container; systemd diagnostics include `grout.service` and
+`openperouter-grout-recovery.service`.
+
+## E2E supplementary targets
+
+`InspectReporter` can opt into additional targets without adding test-topology knowledge to these tools:
+`WithRouterPods(namespace, selector, container)` discovers routing pods at failure time,
+`WithRouterContainers(runtime, names...)` selects local containers, and `WithNodePCIInfo()` collects
+`lspci -vvv` and `lspci -k` through the configured node-exec helpers. Router targets run the same
+`router_info` payload with no named-network-namespace override.
+
+Under each failed spec's report directory, supplementary artifacts are stored in:
+
+- `supplementary/pods/<namespace>/<pod>_<container>.log`, with a separate selector discovery log
+- `supplementary/containers/<container>.log`
+- `supplementary/pci/<node>.log`
+
+Target names are sanitized to alphanumerics and underscores. Failed discovery or execution is recorded
+without preventing other pod, container, host or PCI targets from being collected. Each execution has
+a bounded timeout and preserves any output produced before failure.
+
+The Grout suite enables FRR-K8s pods and external fabric containers. The hardware-emulation suite adds
+those same targets and node PCI state. Workload namespaces passed to failure hooks are collected by
+`inspect` in every deployment mode.
 
 When hostmode e2e specs fail, `inspect_host` runs on every node in the kind cluster. Its artifacts are copied into the
 failed spec's inspect directory under `HOST_INFO/<node-name>/`, with one subdirectory per Kubernetes node.
