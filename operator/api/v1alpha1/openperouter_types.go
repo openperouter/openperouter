@@ -21,6 +21,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// OpenPERouterName is the name of the configuration resource reconciled by the operator.
+const OpenPERouterName = "openperouter"
+
 type LogLevel string
 
 // These are valid logging level for OpenPERouter components.
