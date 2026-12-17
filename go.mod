@@ -23,7 +23,7 @@ require (
 	go.yaml.in/yaml/v2 v2.4.5
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/net v0.62.0
-	golang.org/x/sys v0.49.0
+	golang.org/x/sys v0.51.0
 	helm.sh/helm/v4 v4.3.2
 	k8s.io/api v0.37.3
 	k8s.io/apiextensions-apiserver v0.37.3
