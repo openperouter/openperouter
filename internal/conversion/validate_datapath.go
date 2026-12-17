@@ -3,14 +3,50 @@
 package conversion
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
 	"github.com/openperouter/openperouter/api/v1alpha1"
+	operatorapi "github.com/openperouter/openperouter/operator/api/v1alpha1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 type DatapathConfigValidator interface {
 	Validate(APIConfigData) error
+}
+
+// FromOperatorDatapathConfigValidator uses the datapath configured by the OpenPERouter operator CR.
+type FromOperatorDatapathConfigValidator struct {
+	Reader            client.Reader
+	OperatorNamespace string
+}
+
+func (v *FromOperatorDatapathConfigValidator) Validate(apiConfig APIConfigData) error {
+	if v.OperatorNamespace == "" {
+		return errors.New("operator namespace is not configured; cannot validate datapath")
+	}
+	key := client.ObjectKey{Namespace: v.OperatorNamespace, Name: operatorapi.OpenPERouterName}
+	var operatorConfig operatorapi.OpenPERouter
+	err := v.Reader.Get(context.Background(), key, &operatorConfig)
+	if apierrors.IsNotFound(err) {
+		return fmt.Errorf("OpenPERouter resource %s must exist before configuring the router: %w", key, err)
+	}
+	if err != nil {
+		return fmt.Errorf("reading OpenPERouter resource %s: %w", key, err)
+	}
+
+	datapath := ptr.Deref(operatorConfig.Spec.Datapath, "kernel")
+	switch datapath {
+	case "grout":
+		return (&GroutDatapathConfigValidator{}).Validate(apiConfig)
+	case "kernel":
+		return (&KernelDatapathConfigValidator{}).Validate(apiConfig)
+	default:
+		return fmt.Errorf("unsupported datapath %q in OpenPERouter resource %s", datapath, key)
+	}
 }
 
 type GroutDatapathConfigValidator struct{}

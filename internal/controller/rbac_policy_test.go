@@ -39,6 +39,7 @@ func TestWebhookClusterRole(t *testing.T) {
 	assertRules(t, cr.Name, cr.Rules, []expectedRule{
 		{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get", "list", "watch"}},
 		{APIGroups: crdGroup, Resources: []string{"l2trunks", "l2vnis", "l3passthroughs", "l3vnis", "l3vpns", "rawfrrconfigs", "underlays"}, Verbs: []string{"get", "list", "watch"}},
+		{APIGroups: crdGroup, Resources: []string{"openperouters"}, ResourceNames: []string{"openperouter"}, Verbs: []string{"get"}},
 	})
 }
 
