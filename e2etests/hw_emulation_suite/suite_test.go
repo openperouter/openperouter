@@ -33,6 +33,8 @@ func handleFlags() {
 	flag.StringVar(&frrk8s.Namespace, "frrk8s-namespace", frrk8s.Namespace, "namespace where FRR-K8s pods run")
 	flag.StringVar(&inspectPath, "inspect-path", "", "path to the inspect tool")
 	flag.StringVar(&nodeLinkConfigPath, "nodelink-config", "../nodelink-default.json", "path to node links config JSON")
+	flag.StringVar(&openperouter.InstrumentedNodesLabel, "instrumented-nodes-label", "",
+		"label selector for instrumented nodes (key=value); empty selects all nodes")
 	flag.Parse()
 }
 
