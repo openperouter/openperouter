@@ -36,6 +36,10 @@ var PodModeOnly = ginkgo.Label("podmode-only")
 // its operator.
 var OperatorOnly = ginkgo.Label("operator-only")
 
+// NonOperatorOnly are tests that only run when the OpenPERouter is not deployed via
+// its operator.
+var NonOperatorOnly = ginkgo.Label("non-operator-only")
+
 func dumpIfFails(cs clientset.Interface, additionalNamespaces ...string) {
 	if GroutMode {
 		triage.DumpIfFails(cs, triage.Config{

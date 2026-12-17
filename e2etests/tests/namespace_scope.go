@@ -210,10 +210,10 @@ var _ = Describe("OpenPERouter ignores resources in tenant namespaces", Ordered,
 				generatePERouterConfig("l3vpns-with-l2vnis"), testNamespace),
 			// L2Trunks are currently only supported with the grout datapath.
 			// Disabled until https://github.com/openperouter/openperouter/issues/1048 is fixed.
-			// Entry("l2trunks with l2vnis in openperouter namespace trigger a configuration change",
-			// 	generatePERouterConfig("l2trunks-with-l2vnis"), "", GroutOnly),
-			// Entry("l2trunks with l2vnis in tenant namespace are ignored",
-			// 	generatePERouterConfig("l2trunks-with-l2vnis"), testNamespace, GroutOnly),
+			Entry("l2trunks with l2vnis in openperouter namespace trigger a configuration change",
+				generatePERouterConfig("l2trunks-with-l2vnis"), "", GroutOnly, NonOperatorOnly),
+			Entry("l2trunks with l2vnis in tenant namespace are ignored",
+				generatePERouterConfig("l2trunks-with-l2vnis"), testNamespace, GroutOnly, NonOperatorOnly),
 		)
 	})
 })
