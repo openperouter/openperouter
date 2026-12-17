@@ -159,7 +159,8 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 		},
 		{
-			name: "valid connected and disconnected L2VNIs",
+			name:      "valid connected and disconnected L2VNIs",
+			underlays: srv6Underlays(),
 			l3VNIs: []v1alpha1.L3VNI{
 				l3VNI("l3-a", "vrfA", 100),
 			},
@@ -168,6 +169,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 				l2VNI("disconnected", nil, 201),
 			},
 			wantConfig: conversion.APIConfigData{
+				Underlays: srv6Underlays(),
 				L3VNIs: []v1alpha1.L3VNI{
 					l3VNI("l3-a", "vrfA", 100),
 				},
@@ -200,7 +202,8 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 		},
 		{
-			name: "duplicate vni within L2VNIs skips second",
+			name:      "duplicate vni within L2VNIs skips second",
+			underlays: srv6Underlays(),
 			l2VNIs: []v1alpha1.L2VNI{
 				l2VNI("first", nil, 200),
 				l2VNI("second", nil, 200),
@@ -210,6 +213,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 					Message: "duplicate vni 200:L2VNI/first"},
 			},
 			wantConfig: conversion.APIConfigData{
+				Underlays: srv6Underlays(),
 				L2VNIs: []v1alpha1.L2VNI{
 					l2VNI("first", nil, 200),
 				},
@@ -217,7 +221,8 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 		},
 		{
-			name: "cross-type VNI conflict skips L2VNI",
+			name:      "cross-type VNI conflict skips L2VNI",
+			underlays: srv6Underlays(),
 			l3VNIs: []v1alpha1.L3VNI{
 				l3VNI("good-l3", "vrfA", 100),
 				l3VNI("conflict-l3", "vrfB", 300),
@@ -231,6 +236,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 					Message: "duplicate vni 300:L3VNI/conflict-l3"},
 			},
 			wantConfig: conversion.APIConfigData{
+				Underlays: srv6Underlays(),
 				L3VNIs: []v1alpha1.L3VNI{
 					l3VNI("conflict-l3", "vrfB", 300),
 					l3VNI("good-l3", "vrfA", 100),
@@ -295,7 +301,8 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 		},
 		{
-			name: "L2VNI referencing a missing L2Trunk reports DependencyFailed",
+			name:      "L2VNI referencing a missing L2Trunk reports DependencyFailed",
+			underlays: srv6Underlays(),
 			l2VNIs: []v1alpha1.L2VNI{
 				trunkL2VNI("on-trunk", 100, "workloads", 33),
 				trunkL2VNI("orphan", 200, "missing", 44),
@@ -306,12 +313,14 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 					Message: `referenced L2Trunk "missing" not found`},
 			},
 			wantConfig: conversion.APIConfigData{
-				L2VNIs:   []v1alpha1.L2VNI{trunkL2VNI("on-trunk", 100, "workloads", 33)},
-				L2Trunks: []v1alpha1.L2Trunk{sriovL2Trunk("workloads")},
+				Underlays: srv6Underlays(),
+				L2VNIs:    []v1alpha1.L2VNI{trunkL2VNI("on-trunk", 100, "workloads", 33)},
+				L2Trunks:  []v1alpha1.L2Trunk{sriovL2Trunk("workloads")},
 			},
 		},
 		{
-			name: "L2Trunk reusing a PF drops it and its L2VNIs",
+			name:      "L2Trunk reusing a PF drops it and its L2VNIs",
+			underlays: srv6Underlays(),
 			l2VNIs: []v1alpha1.L2VNI{
 				trunkL2VNI("on-first", 100, "first", 33),
 				trunkL2VNI("on-second", 200, "second", 44),
@@ -327,12 +336,14 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 					Message: `referenced L2Trunk "second" not found`},
 			},
 			wantConfig: conversion.APIConfigData{
-				L2VNIs:   []v1alpha1.L2VNI{trunkL2VNI("on-first", 100, "first", 33)},
-				L2Trunks: []v1alpha1.L2Trunk{sriovL2Trunk("first")},
+				Underlays: srv6Underlays(),
+				L2VNIs:    []v1alpha1.L2VNI{trunkL2VNI("on-first", 100, "first", 33)},
+				L2Trunks:  []v1alpha1.L2Trunk{sriovL2Trunk("first")},
 			},
 		},
 		{
-			name: "L2VNI reusing a VLAN tag on its trunk is skipped",
+			name:      "L2VNI reusing a VLAN tag on its trunk is skipped",
+			underlays: srv6Underlays(),
 			l2VNIs: []v1alpha1.L2VNI{
 				trunkL2VNI("a", 100, "workloads", 33),
 				trunkL2VNI("b", 200, "workloads", 33),
@@ -343,12 +354,14 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 					Message: "VLAN 33 on L2Trunk workloads is already used by L2VNI a"},
 			},
 			wantConfig: conversion.APIConfigData{
-				L2VNIs:   []v1alpha1.L2VNI{trunkL2VNI("a", 100, "workloads", 33)},
-				L2Trunks: []v1alpha1.L2Trunk{sriovL2Trunk("workloads")},
+				Underlays: srv6Underlays(),
+				L2VNIs:    []v1alpha1.L2VNI{trunkL2VNI("a", 100, "workloads", 33)},
+				L2Trunks:  []v1alpha1.L2Trunk{sriovL2Trunk("workloads")},
 			},
 		},
 		{
-			name: "L2VNI with no valid L3VNI reports DependencyFailed",
+			name:      "L2VNI with no valid L3VNI reports DependencyFailed",
+			underlays: srv6Underlays(),
 			l3VNIs: []v1alpha1.L3VNI{
 				l3VNI("good-l3", "vrfA", 100),
 			},
@@ -361,6 +374,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 					Message: `referenced L3VNI "l3vni-missing" not found`},
 			},
 			wantConfig: conversion.APIConfigData{
+				Underlays: srv6Underlays(),
 				L3VNIs: []v1alpha1.L3VNI{
 					l3VNI("good-l3", "vrfA", 100),
 				},
@@ -500,6 +514,8 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 				l2VNI("good-l2", nil, 200),
 			},
 			expectedFailures: []v1alpha1.FailedResource{
+				{Kind: openpeerrors.KindL2VNI, Name: "good-l2", Reason: v1alpha1.FailedResourceReasonDependencyFailed,
+					Message: "no Underlay selected for this node; L2VNI not configured"},
 				{Kind: openpeerrors.KindL3VPN, Name: "bad-l3", Reason: v1alpha1.FailedResourceReasonValidationFailed,
 					Message: `cannot specify L3VPN configuration without an underlay with SRV6 configuration`},
 			},
@@ -559,7 +575,8 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 		},
 		{
-			name: "VRF subnet overlap reports all resources in failed VRF",
+			name:      "VRF subnet overlap reports all resources in failed VRF",
+			underlays: srv6Underlays(),
 			l3VNIs: []v1alpha1.L3VNI{
 				l3VNI("good-l3", "vrfGood", 100),
 				l3VNI("bad-l3", "vrfBad", 200),
@@ -578,6 +595,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 					Message: `subnet overlap in VRF "vrfBad": IPNet 10.0.2.0/24 (L2VNI /bad-l2-2) overlaps with IPNet 10.0.2.0/24 (L2VNI /bad-l2-1)`},
 			},
 			wantConfig: conversion.APIConfigData{
+				Underlays: srv6Underlays(),
 				L3VNIs: []v1alpha1.L3VNI{
 					l3VNI("good-l3", "vrfGood", 100),
 				},
@@ -663,7 +681,8 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 		},
 		{
-			name: "configured RD collisions reported before dependency removal",
+			name:      "configured RD collisions reported before dependency removal",
+			underlays: srv6Underlays(),
 			l3VNIs: []v1alpha1.L3VNI{{
 				ObjectMeta: metav1.ObjectMeta{Name: "a"},
 				Spec: v1alpha1.L3VNISpec{
@@ -704,7 +723,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 				{Kind: openpeerrors.KindL2VNI, Name: "dependent", Reason: v1alpha1.FailedResourceReasonDependencyFailed,
 					Message: `referenced L3VNI "b" not found`},
 			},
-			wantConfig: conversion.APIConfigData{L3VNIs: []v1alpha1.L3VNI{{
+			wantConfig: conversion.APIConfigData{Underlays: srv6Underlays(), L3VNIs: []v1alpha1.L3VNI{{
 				ObjectMeta: metav1.ObjectMeta{Name: "a"},
 				Spec: v1alpha1.L3VNISpec{
 					VNI:              100,
@@ -712,6 +731,57 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 					RDAssignedNumber: new(int32(700)),
 				},
 			}}, L2VNIs: []v1alpha1.L2VNI{},
+			},
+		},
+		{
+			name: "L2VNIs with no underlay report DependencyFailed",
+			l2VNIs: []v1alpha1.L2VNI{
+				l2VNI("l2-a", nil, 201),
+				l2VNI("l2-b", nil, 202),
+			},
+			expectedFailures: []v1alpha1.FailedResource{
+				{Kind: openpeerrors.KindL2VNI, Name: "l2-a", Reason: v1alpha1.FailedResourceReasonDependencyFailed,
+					Message: "no Underlay selected for this node; L2VNI not configured"},
+				{Kind: openpeerrors.KindL2VNI, Name: "l2-b", Reason: v1alpha1.FailedResourceReasonDependencyFailed,
+					Message: "no Underlay selected for this node; L2VNI not configured"},
+			},
+			wantConfig: conversion.APIConfigData{
+				L2VNIs: []v1alpha1.L2VNI{
+					l2VNI("l2-a", nil, 201),
+					l2VNI("l2-b", nil, 202),
+				},
+			},
+		},
+		{
+			name: "L2VNI with no underlay and another validation failure reports both",
+			l2VNIs: []v1alpha1.L2VNI{
+				trunkL2VNI("orphan", 200, "missing", 44),
+			},
+			expectedFailures: []v1alpha1.FailedResource{
+				{Kind: openpeerrors.KindL2VNI, Name: "orphan", Reason: v1alpha1.FailedResourceReasonDependencyFailed,
+					Message: "no Underlay selected for this node; L2VNI not configured"},
+				{Kind: openpeerrors.KindL2VNI, Name: "orphan", Reason: v1alpha1.FailedResourceReasonDependencyFailed,
+					Message: `referenced L2Trunk "missing" not found`},
+			},
+			wantConfig: conversion.APIConfigData{
+				L2VNIs: []v1alpha1.L2VNI{},
+			},
+		},
+		{
+			name:       "no L2VNIs and no underlays reports nothing",
+			wantConfig: conversion.APIConfigData{},
+		},
+		{
+			name:      "L2VNI with underlay and no other failures reports nothing",
+			underlays: srv6Underlays(),
+			l2VNIs: []v1alpha1.L2VNI{
+				l2VNI("l2-a", nil, 201),
+			},
+			wantConfig: conversion.APIConfigData{
+				Underlays: srv6Underlays(),
+				L2VNIs: []v1alpha1.L2VNI{
+					l2VNI("l2-a", nil, 201),
+				},
 			},
 		},
 	}
@@ -765,6 +835,34 @@ func TestReconcileFrrReloadFailure(t *testing.T) {
 	failures := openpeerrors.CollectFailures(reconcileErr)
 	if len(failures) != 0 {
 		t.Errorf("expected no resource failures for FRR error, got: %+v", failures)
+	}
+}
+
+// TestReconcileMissingUnderlaySurvivesFatalError checks that the missing-underlay
+// report for selected L2VNIs is joined into the returned error even when an
+// unrelated fatal error aborts the reconcile early.
+func TestReconcileMissingUnderlaySurvivesFatalError(t *testing.T) {
+	failingFRR := func(_ context.Context, _ frrConfigData) error {
+		return fmt.Errorf("frr-reload failed")
+	}
+
+	config := conversion.APIConfigData{
+		L2VNIs: []v1alpha1.L2VNI{l2VNI("l2-a", nil, 201)},
+	}
+
+	reconcileErr := Reconcile(context.Background(), config, 0, "",
+		"", "", noopUpdater, &noopDatapathConfigurator{}, failingFRR)
+	if reconcileErr == nil {
+		t.Fatal("expected error from the fatal failure")
+	}
+
+	failures := openpeerrors.CollectFailures(reconcileErr)
+	want := []v1alpha1.FailedResource{
+		{Kind: openpeerrors.KindL2VNI, Name: "l2-a", Reason: v1alpha1.FailedResourceReasonDependencyFailed,
+			Message: "no Underlay selected for this node; L2VNI not configured"},
+	}
+	if !cmp.Equal(failures, want) {
+		t.Errorf("FailedResources mismatch:\n  got:  %+v\n  want: %+v", failures, want)
 	}
 }
 
@@ -925,7 +1023,8 @@ func sriovL2Trunk(name string) v1alpha1.L2Trunk {
 func TestReconcileFiltersKernelTrunks(t *testing.T) {
 	trunk := sriovL2Trunk("workloads")
 	config := conversion.APIConfigData{
-		L2Trunks: []v1alpha1.L2Trunk{trunk},
+		Underlays: srv6Underlays(),
+		L2Trunks:  []v1alpha1.L2Trunk{trunk},
 		L2VNIs: []v1alpha1.L2VNI{
 			trunkL2VNI("trunked", 100, trunk.Name, 33),
 		},
@@ -950,7 +1049,7 @@ func TestReconcileFiltersKernelTrunks(t *testing.T) {
 		t.Fatalf("failures (-want +got):\n%s", diff)
 	}
 	want := conversion.APIConfigData{
-		L3VNIs: config.L3VNIs, L2VNIs: []v1alpha1.L2VNI{}, L2Trunks: []v1alpha1.L2Trunk{},
+		Underlays: config.Underlays, L3VNIs: config.L3VNIs, L2VNIs: []v1alpha1.L2VNI{}, L2Trunks: []v1alpha1.L2Trunk{},
 	}
 	for name, got := range map[string]conversion.APIConfigData{"frr": frrConfig, "datapath": datapath.config} {
 		if diff := cmp.Diff(want, got); diff != "" {

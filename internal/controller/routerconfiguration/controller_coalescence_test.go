@@ -214,6 +214,24 @@ func startWiringEnv(t *testing.T) *wiringEnv {
 	env.create(t, &corev1.Node{ObjectMeta: metav1.ObjectMeta{
 		Name: coalescenceNodeName, Labels: map[string]string{"kubernetes.io/hostname": coalescenceNodeName},
 	}})
+	// The reconciler reports a persistent failure (and retries with backoff)
+	// for L2VNIs selected without a matching Underlay, so the wiring tests run
+	// with one to keep the reconciler error-free and passes coalesced.
+	underlay := v1alpha1.Underlay{
+		ObjectMeta: metav1.ObjectMeta{Name: "wiring-underlay", Namespace: testNamespace},
+		Spec: v1alpha1.UnderlaySpec{
+			ASN: 100,
+			Interfaces: []v1alpha1.UnderlayInterface{{
+				Type:          "NetworkDevice",
+				NetworkDevice: &v1alpha1.NetworkDevice{InterfaceName: "eth0"},
+			}},
+			Neighbors: []v1alpha1.Neighbor{
+				{ASN: new(int64(101)), Address: new("192.168.1.1")},
+			},
+			TunnelEndpoint: &v1alpha1.TunnelEndpointConfig{CIDRs: []string{"192.168.1.0/24"}},
+		},
+	}
+	env.create(t, &underlay)
 
 	dir := t.TempDir()
 	socketPath := filepath.Join(dir, "reload.sock")

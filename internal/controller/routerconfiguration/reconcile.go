@@ -32,8 +32,20 @@ func Reconcile(ctx context.Context, apiConfig conversion.APIConfigData, nodeInde
 	frrConfigPath, targetNamespace string, updater frr.ConfigUpdater,
 	datapathConfigurator DatapathConfigurator, frrConfigurator frrConfiguratorType) error {
 	normalizeConfig(&apiConfig)
+
+	// L2VNIs selected on a node with no matching Underlay are reported on every
+	// exit path below, including the early returns, so the failure is never
+	// masked by an unrelated fatal error.
+	missingUnderlay := missingUnderlayL2VNIErrors(apiConfig.Underlays, apiConfig.L2VNIs)
+	withMissingUnderlay := func(err error) error {
+		if len(missingUnderlay) == 0 || err == nil {
+			return err
+		}
+		return errors.Join(slices.Concat(missingUnderlay, []error{err})...)
+	}
+
 	if err := conversion.ValidateUnderlays(apiConfig.Underlays); err != nil {
-		return fmt.Errorf("failed to validate underlays: %w", err)
+		return withMissingUnderlay(fmt.Errorf("failed to validate underlays: %w", err))
 	}
 
 	var resourceErrors []error
@@ -58,7 +70,7 @@ func Reconcile(ctx context.Context, apiConfig conversion.APIConfigData, nodeInde
 		L3Passthrough: apiConfig.L3Passthrough,
 	})
 	if openpeerrors.IsNonResourceError(err) {
-		return err
+		return withMissingUnderlay(err)
 	}
 	resourceErrors = append(resourceErrors, err)
 
@@ -101,7 +113,7 @@ func Reconcile(ctx context.Context, apiConfig conversion.APIConfigData, nodeInde
 		logLevel:                logLevel,
 		interfaceNameTranslator: datapathConfigurator,
 	}); err != nil {
-		return err
+		return withMissingUnderlay(err)
 	}
 
 	err = datapathConfigurator.Configure(ctx, interfacesConfiguration{
@@ -110,11 +122,11 @@ func Reconcile(ctx context.Context, apiConfig conversion.APIConfigData, nodeInde
 		nodeIndex:       nodeIndex,
 	})
 	if openpeerrors.IsNonResourceError(err) {
-		return err
+		return withMissingUnderlay(err)
 	}
 	resourceErrors = append(resourceErrors, err)
 
-	return errors.Join(resourceErrors...)
+	return errors.Join(slices.Concat(missingUnderlay, resourceErrors)...)
 }
 
 // normalizeConfig sorts resources by namespace/name so validation order is deterministic.
@@ -230,4 +242,26 @@ func filterL2VNIsWithMissingTrunk(l2Vnis []v1alpha1.L2VNI, validL2Trunks []v1alp
 		})
 	}
 	return valid, errors.Join(resourceErrors...)
+}
+
+// missingUnderlayL2VNIErrors reports one DependencyFailed failure per L2VNI
+// selected on a node with no matching Underlay. The L2VNIs stay in the desired
+// configuration; without an Underlay the FRR conversion yields no configuration
+// for them, so reporting is the only effect on the node.
+func missingUnderlayL2VNIErrors(underlays []v1alpha1.Underlay, l2VNIs []v1alpha1.L2VNI) []error {
+	if len(underlays) != 0 || len(l2VNIs) == 0 {
+		return nil
+	}
+	errs := make([]error, 0, len(l2VNIs))
+	for _, l2 := range l2VNIs {
+		errs = append(errs, &openpeerrors.ResourceError{
+			Obj: v1alpha1.FailedResource{
+				Kind:    openpeerrors.KindL2VNI,
+				Name:    l2.Name,
+				Reason:  v1alpha1.FailedResourceReasonDependencyFailed,
+				Message: "no Underlay selected for this node; L2VNI not configured",
+			},
+		})
+	}
+	return errs
 }

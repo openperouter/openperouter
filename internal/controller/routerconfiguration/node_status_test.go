@@ -124,6 +124,62 @@ func TestReconcileUpdatesNodeStatus(t *testing.T) {
 	})
 }
 
+// TestReconcileNodeStatusMissingUnderlay covers reporting when an L2VNI selects a
+// node that matches no Underlay.
+func TestReconcileNodeStatusMissingUnderlay(t *testing.T) {
+	t.Run("sets Degraded with failedResources when L2VNI has no matching underlay", func(t *testing.T) {
+		l2 := l2VNI("l2-test", nil, 201)
+		r := newTestPERouterReconciler(t, &noopDatapathConfigurator{}, testNode(), &l2)
+
+		if _, err := r.Reconcile(context.Background(), ctrl.Request{}); err == nil {
+			t.Fatal("expected Reconcile() to return error")
+		}
+		status := getNodeStatus(t, r.Client)
+		if !apimeta.IsStatusConditionPresentAndEqual(status.Status.Conditions, v1alpha1.ConditionTypeReady, metav1.ConditionFalse) {
+			t.Errorf("expected Ready=False, got conditions: %+v", status.Status.Conditions)
+		}
+		if !apimeta.IsStatusConditionPresentAndEqual(status.Status.Conditions, v1alpha1.ConditionTypeDegraded, metav1.ConditionTrue) {
+			t.Errorf("expected Degraded=True, got conditions: %+v", status.Status.Conditions)
+		}
+		wantFailures := []v1alpha1.FailedResource{
+			{Kind: "L2VNI", Name: "l2-test", Reason: v1alpha1.FailedResourceReasonDependencyFailed,
+				Message: "no Underlay selected for this node; L2VNI not configured"},
+		}
+		if len(status.Status.FailedResources) != 1 || status.Status.FailedResources[0] != wantFailures[0] {
+			t.Errorf("expected failedResources %+v, got %+v", wantFailures, status.Status.FailedResources)
+		}
+
+		firstRV := status.ResourceVersion
+		if _, err := r.Reconcile(context.Background(), ctrl.Request{}); err == nil {
+			t.Fatal("expected Reconcile() to return error")
+		}
+		if second := getNodeStatus(t, r.Client); second.ResourceVersion != firstRV {
+			t.Errorf("ResourceVersion changed from %s to %s; expected no status patch (reconcile storm)", firstRV, second.ResourceVersion)
+		}
+	})
+
+	t.Run("clears failedResources once a matching underlay is added", func(t *testing.T) {
+		l2 := l2VNI("l2-test", nil, 201)
+		r := newTestPERouterReconciler(t, &noopDatapathConfigurator{}, testNode(), &l2)
+
+		if _, err := r.Reconcile(context.Background(), ctrl.Request{}); err == nil {
+			t.Fatal("expected Reconcile() to return error")
+		}
+		assertStatusDegraded(t, r.Client)
+
+		underlay := srv6Underlays()[0]
+		underlay.Name = "test-underlay"
+		underlay.Namespace = testNamespace
+		if err := r.Create(context.Background(), &underlay); err != nil {
+			t.Fatalf("failed to create underlay: %v", err)
+		}
+		if _, err := r.Reconcile(context.Background(), ctrl.Request{}); err != nil {
+			t.Fatalf("Reconcile() returned error after underlay was added: %v", err)
+		}
+		assertStatusReady(t, r.Client)
+	})
+}
+
 type mockRouterProvider struct{}
 
 func (m *mockRouterProvider) New(_ context.Context) (Router, error) {
