@@ -92,6 +92,15 @@ resources:
 
 This overlay includes the hostbridge DaemonSet, the admission webhook and the certificate controller, but not the controller, router or nodemarker.
 
+For the Grout datapath, use the `hostmode-grout` overlay instead, which also configures the admission webhook to accept Grout-only configuration such as L2Trunks:
+
+```yaml
+namespace: openperouter-system
+
+resources:
+  - github.com/openperouter/openperouter/config/hostmode-grout?ref=main
+```
+
 ### Operator
 
 The operator uses the same `hostmode` value. Set `openperouter.hostmode: true` in the operator's values to deploy the hostbridge DaemonSet instead of the controller and router.
