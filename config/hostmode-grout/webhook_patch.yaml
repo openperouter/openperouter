@@ -1,0 +1,6 @@
+# In hostmode the datapath is set on each node, but the webhook runs in the
+# cluster and needs it as well to accept grout-only configuration such as
+# L2Trunks.
+- op: add
+  path: /spec/template/spec/containers/0/args/-
+  value: "--datapath=grout"

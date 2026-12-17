@@ -269,9 +269,11 @@ deploy-hostmode: kind deploy-cluster setup-hostmode deploy-controller ## Deploy 
 	./systemdmode/deploy.sh $(KIND_CLUSTER_NAME)
 
 .PHONY: deploy-hostmode-grout
+deploy-hostmode-grout: export KUSTOMIZE_LAYER=hostmode-grout
 deploy-hostmode-grout: export GROUT_TAP_FIXTURE=true
 deploy-hostmode-grout: export ROUTER_IMAGE ?= quay.io/openperouter/router:main-grout
-deploy-hostmode-grout: deploy-hostmode
+deploy-hostmode-grout: kind deploy-cluster setup-hostmode deploy-controller ## Deploy cluster and controller in hostmode with the grout datapath, then setup systemd services.
+	./systemdmode/deploy.sh $(KIND_CLUSTER_NAME)
 
 .PHONY: setup-hostmode-boot
 setup-hostmode-boot: ## Setup node configuration for hostmode with static config files.

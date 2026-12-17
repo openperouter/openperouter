@@ -1,0 +1,7 @@
+resources:
+- ../hostmode
+patches:
+  - path: webhook_patch.yaml
+    target:
+      kind: Deployment
+      name: webhook
