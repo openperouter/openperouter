@@ -53,8 +53,11 @@ var _ = Describe("HWEmulation", Ordered, GroutSupport, func() {
 		Expect(err).NotTo(HaveOccurred())
 		routers.Dump(GinkgoWriter)
 
-		nodes, err = k8s.GetNodes(cs)
+		allNodes, err := k8s.GetNodes(cs)
 		Expect(err).NotTo(HaveOccurred())
+		nodes, err = k8s.NodesWithLabel(allNodes, openperouter.InstrumentedNodesLabel)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(nodes).NotTo(BeEmpty(), "no nodes match instrumented node label selector %q", openperouter.InstrumentedNodesLabel)
 
 		By("Creating underlay")
 		Expect(Updater.Update(config.Resources{
@@ -164,9 +167,7 @@ var _ = Describe("HWEmulation", Ordered, GroutSupport, func() {
 		})).To(Succeed())
 
 		By("Verifying HTTP connectivity from node hosts to hostA_default")
-		k8sNodes, err := k8s.GetNodes(cs)
-		Expect(err).NotTo(HaveOccurred())
-		for _, node := range k8sNodes {
+		for _, node := range nodes {
 			nodeExec := executor.ForNode(node.Name)
 			Eventually(func(g Gomega) {
 				urlStr := url.Format("http://%s:8090/hostname", infra.HostADefaultIPv4)
@@ -208,9 +209,7 @@ var _ = Describe("HWEmulation", Ordered, GroutSupport, func() {
 		})).To(Succeed())
 
 		By("Verifying HTTP connectivity from node hosts to leafA")
-		k8sNodes, err := k8s.GetNodes(cs)
-		Expect(err).NotTo(HaveOccurred())
-		for _, node := range k8sNodes {
+		for _, node := range nodes {
 			nodeExec := executor.ForNode(node.Name)
 			Eventually(func(g Gomega) {
 				urlStr := url.Format("http://%s:8090/hostname", infra.HostARedIPv4)
