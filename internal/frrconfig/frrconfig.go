@@ -31,7 +31,10 @@ func update(
 	vtyshRunner func(...string) (string, error),
 ) error {
 	slog.Info("config update", "path", path)
-	if err := clearStaleISIS(path, vtyshRunner); err != nil {
+	if err := clearStaleISISInterfaces(path, vtyshRunner); err != nil {
+		return err
+	}
+	if err := clearStaleISISRouter(path, vtyshRunner); err != nil {
 		return err
 	}
 	if err := reloadAction(path, test); err != nil {
@@ -101,14 +104,14 @@ func runVtysh(commands ...string) (string, error) {
 	return string(output), nil
 }
 
-// clearStaleISIS works around an frr-reload.py ordering bug hit when an `isis passive` is
+// clearStaleISISInterfaces works around an frr-reload.py ordering bug hit when an `isis passive` is
 // removed: frr-reload emits "no isis passive" on an interface after it has
 // already detached that interface from the ISIS instance, and FRR rejects the
 // command with a YANG "area-tag" error, aborting the reload. Clearing the
 // interface-level passive setting while the ISIS instance still exists
 // fixes the issue, leading reloads to succeed. See openperouter issue #645
 // and upstream FRR issue https://github.com/FRRouting/frr/issues/10133.
-func clearStaleISIS(desiredConfigPath string, vtyshRunner func(...string) (string, error)) error {
+func clearStaleISISInterfaces(desiredConfigPath string, vtyshRunner func(...string) (string, error)) error {
 	running, err := vtyshRunner("show running-config")
 	if err != nil {
 		return fmt.Errorf("failed to read running config: %w", err)
@@ -137,10 +140,54 @@ func clearStaleISIS(desiredConfigPath string, vtyshRunner func(...string) (strin
 		return nil
 	}
 
-	commands := isisTeardownCommands(passiveInterfacesToRemove)
-	slog.Info("clearing stale ISIS state before reload", "commands", commands)
+	commands := isisInterfaceTeardownCommands(passiveInterfacesToRemove)
+	slog.Info("clearing stale ISIS interface state before reload", "commands", commands)
 	if _, err := vtyshRunner(commands...); err != nil {
-		return fmt.Errorf("failed to clear stale ISIS state: %w", err)
+		return fmt.Errorf("failed to clear stale ISIS interface state: %w", err)
+	}
+	return nil
+}
+
+// clearStaleISISRouter works around an frr-reload.py bug hit when a `router
+// isis` instance is removed: after deleting the instance, frr-reload.py
+// re-enters its context to remove the nested lines, which recreates the
+// instance and leaves an empty `router isis` stanza in the running config
+// forever (openperouter issue #1033). Removing the stale instance through
+// vtysh before the reload keeps it out of the reloader's diff, so the reload
+// succeeds without the leftover stanza.
+func clearStaleISISRouter(desiredConfigPath string, vtyshRunner func(...string) (string, error)) error {
+	running, err := vtyshRunner("show running-config")
+	if err != nil {
+		return fmt.Errorf("failed to read running config: %w", err)
+	}
+
+	runningInstances := isisInstances(running)
+	// Nothing to do if the running config holds no ISIS instance.
+	if len(runningInstances) == 0 {
+		return nil
+	}
+
+	desired, err := os.ReadFile(desiredConfigPath)
+	if err != nil {
+		return fmt.Errorf("failed to read desired config %s: %w", desiredConfigPath, err)
+	}
+	desiredInstances := isisInstances(string(desired))
+
+	instancesToRemove := map[string]struct{}{}
+	for runningInstance := range runningInstances {
+		if _, found := desiredInstances[runningInstance]; !found {
+			instancesToRemove[runningInstance] = struct{}{}
+		}
+	}
+
+	if len(instancesToRemove) == 0 {
+		return nil
+	}
+
+	commands := isisRouterTeardownCommands(instancesToRemove)
+	slog.Info("clearing stale ISIS router state before reload", "commands", commands)
+	if _, err := vtyshRunner(commands...); err != nil {
+		return fmt.Errorf("failed to clear stale ISIS router state: %w", err)
 	}
 	return nil
 }
@@ -163,7 +210,7 @@ func isisPassiveInterfaces(config string) map[string]struct{} {
 	return passiveInterfaces
 }
 
-func isisTeardownCommands(passiveInterfaces map[string]struct{}) []string {
+func isisInterfaceTeardownCommands(passiveInterfaces map[string]struct{}) []string {
 	commands := make([]string, 0, 2+3*len(passiveInterfaces))
 	commands = append(commands, "configure terminal")
 	for iface := range passiveInterfaces {
@@ -172,6 +219,26 @@ func isisTeardownCommands(passiveInterfaces map[string]struct{}) []string {
 			"no isis passive",
 			"exit",
 		)
+	}
+	commands = append(commands, "end")
+	return commands
+}
+
+func isisInstances(config string) map[string]struct{} {
+	instances := map[string]struct{}{}
+	for line := range strings.SplitSeq(config, "\n") {
+		if name, found := strings.CutPrefix(strings.TrimSpace(line), "router isis "); found {
+			instances[name] = struct{}{}
+		}
+	}
+	return instances
+}
+
+func isisRouterTeardownCommands(instances map[string]struct{}) []string {
+	commands := make([]string, 0, 2+len(instances))
+	commands = append(commands, "configure terminal")
+	for instance := range instances {
+		commands = append(commands, fmt.Sprintf("no router isis %s", instance))
 	}
 	commands = append(commands, "end")
 	return commands
