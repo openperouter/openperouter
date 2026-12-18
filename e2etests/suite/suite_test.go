@@ -10,6 +10,7 @@ import (
 
 	"github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/onsi/gomega/format"
 	"github.com/openperouter/openperouter/e2etests/pkg/config"
 	"github.com/openperouter/openperouter/e2etests/pkg/executor"
 	"github.com/openperouter/openperouter/e2etests/pkg/frrk8s"
@@ -47,6 +48,9 @@ func handleFlags() {
 }
 
 func TestMain(m *testing.M) {
+	// Force ginkgo to always show full string diffs when Equal() fails.
+	format.TruncatedDiff = false
+
 	// Register test flags, then parse flags.
 	handleFlags()
 	if testing.Short() {
