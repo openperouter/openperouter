@@ -1097,6 +1097,58 @@ var _ = Describe("Configuration Resiliency", Ordered, func() {
 		})
 	})
 
+	Context("when an L2VNI selects a node with no matching Underlay", func() {
+		AfterEach(func() {
+			dumpIfFails(cs)
+			Expect(Updater.Update(config.Resources{
+				Underlays: []v1alpha1.Underlay{infra.Underlay(infra.Default)},
+			})).To(Succeed())
+		})
+		It("should report DependencyFailed and recover once an Underlay matches", func() {
+			// The default Underlay selects every node; replace it with one that
+			// excludes the target node, leaving the L2VNIs selecting it unmatched.
+			exclusionSelector := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "kubernetes.io/hostname", Operator: metav1.LabelSelectorOpNotIn, Values: []string{nodes[0].Name}},
+			}}
+			l2Selector := &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/hostname": nodes[0].Name}}
+			Expect(Updater.Update(config.Resources{
+				Underlays: []v1alpha1.Underlay{withSelector(goodUnderlay, goodUnderlay.Name, exclusionSelector)},
+				L2VNIs:    []v1alpha1.L2VNI{withSelector(goodL2VNI, "l2-missing-underlay", l2Selector)},
+			})).To(Succeed())
+
+			missingUnderlayFailure := func(name string) v1alpha1.FailedResource {
+				return v1alpha1.FailedResource{
+					Kind:    v1alpha1.FailedResourceKind("L2VNI"),
+					Name:    name,
+					Reason:  v1alpha1.FailedResourceReasonDependencyFailed,
+					Message: "no Underlay selected for this node; L2VNI not configured",
+				}
+			}
+			// red110 is the instance's cluster-wide L2VNI from the suite setup and
+			// selects the target node too, so both are reported.
+			wantFailures := []v1alpha1.FailedResource{missingUnderlayFailure("red110"), missingUnderlayFailure("l2-missing-underlay")}
+			Eventually(func(g Gomega) {
+				status, err := openperouter.GetNodeStatus(Updater.Client(), nodes[0].Name)
+				g.Expect(err).To(Succeed())
+				g.Expect(status.Status.FailedResources).To(ConsistOf(wantFailures))
+				expectNodeCondition(g, nodes[0].Name, "Ready", metav1.ConditionFalse)
+				expectNodeCondition(g, nodes[0].Name, "Degraded", metav1.ConditionTrue)
+			}, 2*time.Minute, time.Second).Should(Succeed())
+
+			// A matching Underlay returns: the node recovers on its own.
+			Expect(Updater.Update(config.Resources{
+				Underlays: []v1alpha1.Underlay{infra.Underlay(infra.Default)},
+			})).To(Succeed())
+			Eventually(func(g Gomega) {
+				status, err := openperouter.GetNodeStatus(Updater.Client(), nodes[0].Name)
+				g.Expect(err).To(Succeed())
+				g.Expect(status.Status.FailedResources).To(BeEmpty())
+				expectNodeCondition(g, nodes[0].Name, "Ready", metav1.ConditionTrue)
+				expectNodeCondition(g, nodes[0].Name, "Degraded", metav1.ConditionFalse)
+			}, 2*time.Minute, time.Second).Should(Succeed())
+		})
+	})
+
 	Context("when a cross-type VNI conflict is resolved", func() {
 		It("should recover and clear the status", func() {
 			By("creating a cross-type VNI conflict")

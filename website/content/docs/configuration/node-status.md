@@ -138,6 +138,40 @@ status:
     message: "failed to validate underlays: ..."
 ```
 
+#### No Underlay Selected for a Node
+
+Underlays and L2VNIs select nodes independently, so an L2VNI can select a node that matches no
+Underlay — during initial configuration, or when a new node is added to the cluster. In that
+state the L2VNI is not configured on the node: the router cannot attach it without an Underlay,
+so the node reports `Ready=False`/`Degraded=True` with reason `ConfigurationFailed`, and one
+`DependencyFailed` entry per selected L2VNI in `failedResources`:
+
+```yaml
+status:
+  conditions:
+  - type: Ready
+    status: "False"
+    reason: ConfigurationFailed
+    message: "Some resources failed validation, see status.failedResources for details"
+  failedResources:
+  - kind: L2VNI
+    name: l2-example
+    reason: DependencyFailed
+    message: 'no Underlay selected for this node; L2VNI not configured'
+```
+
+This is the absence case, distinct from the invalid-Underlay case above (`UnderlayFailed`):
+a node with an invalid selected Underlay reports `UnderlayFailed` and no L2VNI entries; a node
+with no matching Underlay at all reports one `DependencyFailed` entry per selected L2VNI.
+
+Recovery is automatic. Once a matching Underlay is created, or an existing Underlay's node
+selector is corrected to match the node, the reconcile configures the L2VNI and the status
+returns to `Ready` with `failedResources` cleared. L2VNI deletion also clears the failure.
+
+No alert is raised for this condition yet. The node's status is the signal to watch until
+alerting lands; a node stays degraded, and is retried in the background, until the Underlay
+appears.
+
 ### Lifecycle
 As soon the configuration controller is up, it will create RouterNodeConfigurationStatus CR per each node.
 When a node is removed, the associated CR is garbage collected.
