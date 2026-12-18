@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	openpeerrors "github.com/openperouter/openperouter/internal/errors"
 	"github.com/openperouter/openperouter/internal/hostnetwork/bridgefdb"
 	"github.com/openperouter/openperouter/internal/netnamespace"
 	"github.com/openperouter/openperouter/internal/ovsmodel"
@@ -984,35 +985,90 @@ func ensureTrunkVeth(ctx context.Context, names TrunkDeviceNames, ns netns.NsHan
 	}
 
 	if routerVeth == nil {
-		if hostLeg, err := netlink.LinkByName(names.HostSide); err == nil {
-			if err := netlink.LinkDel(hostLeg); err != nil && !errors.Is(err, unix.ENODEV) {
-				return trunkVethLinks{}, fmt.Errorf("deleting stale host leg %s: %w", names.HostSide, err)
-			}
-		}
-
-		hostVeth, err := setupNamespacedVeth(ctx, VethNames{
-			HostSide:      names.HostSide,
-			NamespaceSide: names.NamespaceSide,
-		}, ns)
-		if err != nil {
-			return trunkVethLinks{}, err
-		}
-		err = netnamespace.In(ns, func() error {
-			var err error
-			routerVeth, err = netlink.LinkByName(names.NamespaceSide)
-			return err
-		})
-		if err != nil {
-			return trunkVethLinks{}, fmt.Errorf("could not find peer veth %s in the router namespace: %w", names.NamespaceSide, err)
-		}
-		return trunkVethLinks{host: hostVeth, router: routerVeth}, nil
+		return recreateTrunkVeth(ctx, names, ns)
 	}
 
 	hostVeth, err := netlink.LinkByName(names.HostSide)
 	if err != nil {
 		return trunkVethLinks{}, fmt.Errorf("failed to get host veth %s: %w", names.HostSide, err)
 	}
+	// An existing pair can survive a namespace rebuild or an admin down with
+	// either leg down; converge both legs to up before returning. linkSetUp
+	// re-reads each leg and skips the write when it is already up.
+	if err := linkSetUp(hostVeth); err != nil {
+		return trunkVethLinks{}, fmt.Errorf("ensuring host veth %s is up: %w", names.HostSide, err)
+	}
+	if err := netnamespace.In(ns, func() error {
+		return linkSetUp(routerVeth)
+	}); err != nil {
+		return trunkVethLinks{}, fmt.Errorf("ensuring trunk veth %s is up: %w", names.NamespaceSide, err)
+	}
 	return trunkVethLinks{host: hostVeth, router: routerVeth}, nil
+}
+
+// recreateTrunkVeth deletes a stale host-side leg that may have survived in
+// the host netns and creates a fresh veth pair. An OVS-enslaved leg is
+// detached before it is deleted: a deleted leg can never be detached, leaking
+// its OVS Port row. Only OVS-enslaved legs need the detach; a Linux-bridge or
+// unattached leg keeps working without OVS. A failed detach keeps the leg
+// alive so the next reconcile can retry, matching the retry intent in
+// ConvergeTrunks.
+func recreateTrunkVeth(ctx context.Context, names TrunkDeviceNames, ns netns.NsHandle) (trunkVethLinks, error) {
+	id, err := trunkIDFromHostName(names.HostSide)
+	if err != nil {
+		return trunkVethLinks{}, err
+	}
+	hostLinks, err := netlink.LinkList()
+	if err != nil {
+		return trunkVethLinks{}, fmt.Errorf("listing host links: %w", err)
+	}
+	candidateIDs := map[string]struct{}{id: {}}
+	if ovsLegs := ovsEnslavedTrunkLegs(hostLinks, candidateIDs); len(ovsLegs) > 0 {
+		ovsClient := &OVSClient{}
+		defer ovsClient.Close()
+		if err := detachTrunkPortsFromOVSBridges(ctx, ovsClient, ovsLegs); err != nil {
+			return trunkVethLinks{}, fmt.Errorf("%w: detaching trunk host leg from OVS before recreation: %w",
+				openpeerrors.ErrTransient, err)
+		}
+	}
+	if masterless := masterlessTrunkLegs(hostLinks, candidateIDs); len(masterless) > 0 {
+		ovsClient := &OVSClient{}
+		defer ovsClient.Close()
+		sweepMasterlessTrunkLegsFromOVS(ctx, ovsClient, masterless)
+	}
+	if err := deleteStaleHostLeg(names.HostSide); err != nil {
+		return trunkVethLinks{}, err
+	}
+
+	hostVeth, err := setupNamespacedVeth(ctx, VethNames{
+		HostSide:      names.HostSide,
+		NamespaceSide: names.NamespaceSide,
+	}, ns)
+	if err != nil {
+		return trunkVethLinks{}, err
+	}
+	var routerVeth netlink.Link
+	err = netnamespace.In(ns, func() error {
+		var err error
+		routerVeth, err = netlink.LinkByName(names.NamespaceSide)
+		return err
+	})
+	if err != nil {
+		return trunkVethLinks{}, fmt.Errorf(
+			"could not find peer veth %s in the router namespace: %w", names.NamespaceSide, err)
+	}
+	return trunkVethLinks{host: hostVeth, router: routerVeth}, nil
+}
+
+func deleteStaleHostLeg(hostSide string) error {
+	hostLeg, err := netlink.LinkByName(hostSide)
+	if err != nil {
+		return nil
+	}
+	if err := netlink.LinkDel(hostLeg); err != nil && !errors.Is(err, unix.ENODEV) {
+		return fmt.Errorf("deleting stale host leg %s: %w", hostSide, err)
+	}
+	return nil
 }
 
 // ensureLinkAlias records <namespace>/<name> on a device so an operator can map

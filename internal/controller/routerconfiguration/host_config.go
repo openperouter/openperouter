@@ -425,15 +425,13 @@ func setupL2VNIs(
 				fmt.Sprintf("L3 domain %q failed netlink provisioning", vni.VRF)))
 			continue
 		}
-		if vni.Trunk != nil && vni.Trunk.TrunkID != "" {
-			if trunkErr, trunkFailed := failedTrunks[vni.Trunk.TrunkID]; trunkFailed {
-				errs = append(errs, overlayAttachmentError(openpeerrors.KindL2VNI, vni.Name,
-					fmt.Sprintf("L2Trunk %q failed netlink provisioning", vni.Trunk.Name)))
-				if isErrorTransient(trunkErr) {
-					kept = append(kept, vni)
-				}
-				continue
+		if trunkErr, trunkFailed := failedTrunkFor(vni, failedTrunks); trunkFailed {
+			errs = append(errs, overlayAttachmentError(openpeerrors.KindL2VNI, vni.Name,
+				fmt.Sprintf("L2Trunk %q failed netlink provisioning", vni.Trunk.Name)))
+			if isErrorTransient(trunkErr) {
+				kept = append(kept, vni)
 			}
+			continue
 		}
 		err := setupL2VNI(ctx, configurator, vni)
 		if err != nil {
@@ -468,6 +466,16 @@ func setupL2VNI(
 		return err
 	}
 	return bridgerefresh.StartForVNI(ctx, vni)
+}
+
+// failedTrunkFor reports the error recorded for vni's trunk when the trunk
+// failed in this reconcile, so the caller can apply the shared keep policy.
+func failedTrunkFor(vni hostnetwork.L2VNIParams, failedTrunks map[string]error) (error, bool) {
+	if !vni.IsTrunkAttached() {
+		return nil, false
+	}
+	trunkErr, trunkFailed := failedTrunks[vni.Trunk.TrunkID]
+	return trunkErr, trunkFailed
 }
 
 // isErrorTransient reports whether a setup failure may go away on the next

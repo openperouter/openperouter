@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"strconv"
@@ -28,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clientset "k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
@@ -54,6 +56,11 @@ const (
 
 	trunkScaleTagBase = int32(400)
 	trunkScaleTags    = 20
+
+	trunkOVSName   = "ovs-workloads"
+	trunkOVSBridge = "br-ovs-trunk"
+	trunkOVSTag    = int32(300)
+	trunkOVSVNI    = int32(10300)
 )
 
 // These mirror internal/hostnetwork.TrunkID so the suite derives the device
@@ -543,6 +550,134 @@ var _ = Describe("Tagged L2VNIs carried by an L2Trunk", Ordered, func() {
 		By("the trunk tags keep working next to the standalone VNI")
 		checkPodIsReachable(redPodAExecutor, trunkRedPodA, trunkRedPodB)
 	})
+
+	It("keeps an OVS-backed trunk's dataplane when a reconcile hits a transient OVS failure", func() {
+		ovsTrunk := v1alpha1.L2Trunk{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      trunkOVSName,
+				Namespace: openperouter.Namespace,
+			},
+			Spec: v1alpha1.L2TrunkSpec{
+				Type: v1alpha1.L2TrunkTypeHost,
+				HostMaster: &v1alpha1.HostMaster{
+					Type: v1alpha1.OVSBridge,
+					OVSBridge: &v1alpha1.OVSBridgeConfig{
+						Name:      new(trunkOVSBridge),
+						Lifecycle: v1alpha1.BridgeLifecycleExternal,
+					},
+				},
+			},
+		}
+		// trunkedL2VNI hardcodes the workloads trunk, so the OVS trunk's L2VNI
+		// needs an explicit reference to exercise the OVS setup path.
+		ovsVNI := v1alpha1.L2VNI{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "ovs-300",
+				Namespace: openperouter.Namespace,
+			},
+			Spec: v1alpha1.L2VNISpec{
+				VNI: trunkOVSVNI,
+				Trunk: &v1alpha1.L2TrunkReference{
+					Name: trunkOVSName,
+					VLAN: v1alpha1.VLANConfig{Tag: trunkOVSTag},
+				},
+			},
+		}
+		ovsTrunkID := trunkIDFor(openperouter.Namespace, trunkOVSName)
+		ovsResources := allResources(l2vnis)
+		ovsResources.L2Trunks = []v1alpha1.L2Trunk{*trunk.DeepCopy(), ovsTrunk}
+		ovsResources.L2VNIs = append(slices.Clone(l2vnis), ovsVNI)
+
+		By("pre-creating the external OVS bridge on every node")
+		for _, node := range nodes {
+			Expect(runOnNode(executor.ForNode(node.Name),
+				"ovs-vsctl", "--may-exist", "add-br", trunkOVSBridge)).To(Succeed())
+		}
+
+		By("creating the OVS-backed trunk and its L2VNI")
+		Expect(Updater.Update(ovsResources)).To(Succeed())
+
+		hostVeth := "host-t-" + ovsTrunkID
+		for _, node := range nodes {
+			nodeExec := executor.ForNode(node.Name)
+			Eventually(func() error {
+				return runOnNode(nodeExec, "ip", "link", "show", hostVeth)
+			}).WithTimeout(2*time.Minute).Should(Succeed(),
+				"OVS-backed trunk host leg should exist on %s", node.Name)
+		}
+		hostVethIndex := linkIndex(executor.ForNode(nodes[0].Name), hostVeth)
+
+		By("breaking OVSDB on the first node")
+		brokenNode := nodes[0]
+		brokenExec := executor.ForNode(brokenNode.Name)
+		Expect(runOnNode(brokenExec, "sh", "-c",
+			"mv /var/run/openvswitch/db.sock /var/run/openvswitch/db.sock.broken")).To(Succeed())
+		DeferCleanup(func() {
+			// a no-op once the explicit restore below ran, so a failing restore
+			// can never mask a test failure nor double-move the socket
+			_ = runOnNode(brokenExec, "sh", "-c",
+				"[ -S /var/run/openvswitch/db.sock.broken ] && "+
+					"mv /var/run/openvswitch/db.sock.broken /var/run/openvswitch/db.sock || true")
+		})
+
+		By("triggering a reconcile on every node")
+		triggerReconcile(&v1alpha1.L2Trunk{ObjectMeta: metav1.ObjectMeta{
+			Name:      trunkOVSName,
+			Namespace: openperouter.Namespace,
+		}})
+
+		By("reporting the trunk as failed on the broken node")
+		Eventually(func(g Gomega) {
+			status, err := openperouter.GetNodeStatus(Updater.Client(), brokenNode.Name)
+			g.Expect(err).To(Succeed())
+			var failed *v1alpha1.FailedResource
+			for i := range status.Status.FailedResources {
+				res := &status.Status.FailedResources[i]
+				if res.Kind == v1alpha1.FailedResourceKind("L2Trunk") && res.Name == trunkOVSName {
+					failed = res
+				}
+			}
+			g.Expect(failed).NotTo(BeNil(),
+				"the node should report the OVS-backed trunk's transient failure")
+			g.Expect(failed.Reason).To(Equal(v1alpha1.FailedResourceReasonOverlayAttachmentFailed))
+		}).WithTimeout(2 * time.Minute).WithPolling(time.Second).Should(Succeed())
+
+		By("keeping the trunk's devices and mappings on the broken node")
+		// Fetch fresh routers: an earlier spec deletes and recreates the
+		// router pod, so the BeforeAll snapshot would exec into a pod that
+		// no longer exists.
+		freshRouters, err := openperouter.Get(cs, HostMode)
+		Expect(err).NotTo(HaveOccurred())
+		for _, node := range nodes {
+			routerExec, err := openperouter.ExecutorForNode(freshRouters, node.Name)
+			Expect(err).NotTo(HaveOccurred())
+			out, err := routerExec.Exec("bridge", "vlan", "tunnelshow", "dev", "vxt-"+ovsTrunkID)
+			Expect(err).To(Succeed())
+			Expect(outputHasMapping(out, trunkOVSTag, trunkOVSVNI)).To(BeTrue(),
+				"a transient OVS failure must not tear down the trunk mappings on %s:\n%s", node.Name, out)
+			Expect(runOnNode(routerExec, "ip", "link", "show",
+				fmt.Sprintf("br-pe-%d", trunkOVSVNI))).To(Succeed(),
+				"the br-pe endpoint must survive a transient OVS failure on %s", node.Name)
+		}
+		Expect(linkIndex(brokenExec, hostVeth)).To(Equal(hostVethIndex),
+			"the trunk host leg must not be recreated on the broken node")
+
+		By("not disturbing the Linux-bridge trunk on the broken node")
+		checkPodIsReachable(redPodAExecutor, trunkRedPodA, trunkRedPodB)
+
+		By("restoring OVSDB and recovering")
+		Expect(runOnNode(brokenExec, "sh", "-c",
+			"mv /var/run/openvswitch/db.sock.broken /var/run/openvswitch/db.sock")).To(Succeed())
+		triggerReconcile(&v1alpha1.L2Trunk{ObjectMeta: metav1.ObjectMeta{
+			Name:      trunkOVSName,
+			Namespace: openperouter.Namespace,
+		}})
+		Eventually(func(g Gomega) {
+			status, err := openperouter.GetNodeStatus(Updater.Client(), brokenNode.Name)
+			g.Expect(err).To(Succeed())
+			g.Expect(status.Status.FailedResources).To(BeEmpty())
+		}).WithTimeout(2 * time.Minute).WithPolling(time.Second).Should(Succeed())
+	})
 })
 
 // trunkIDFor returns the identifier the controller derives from a trunk's
@@ -759,6 +894,7 @@ func teardownTrunkHostBridge(exec executor.Executor) error {
 	return runOnNode(exec, "sh", "-c", strings.Join([]string{
 		"ip link del " + trunkTestBridge + " 2>/dev/null || true",
 		"ip link del veth-untagged 2>/dev/null || true",
+		"ovs-vsctl --if-exists del-br " + trunkOVSBridge + " 2>/dev/null || true",
 	}, "; "))
 }
 
@@ -793,4 +929,22 @@ func outputHasField(out, value string) bool {
 		}
 	}
 	return false
+}
+
+// triggerReconcile bumps an annotation on obj to enqueue a reconcile on every
+// node. Re-applying an unchanged spec produces no API write, and the
+// controllers only reconcile in reaction to watch events.
+func triggerReconcile(obj client.Object) {
+	GinkgoHelper()
+	Expect(Updater.Client().Get(context.Background(),
+		client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+	before, ok := obj.DeepCopyObject().(client.Object)
+	Expect(ok).To(BeTrue(), "DeepCopyObject must preserve the client.Object interface")
+	annotations := maps.Clone(obj.GetAnnotations())
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations["e2e.openperouter.io/reconcile"] = time.Now().UTC().Format(time.RFC3339Nano)
+	obj.SetAnnotations(annotations)
+	Expect(Updater.Client().Patch(context.Background(), obj, client.MergeFrom(before))).To(Succeed())
 }
