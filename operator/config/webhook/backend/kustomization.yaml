@@ -6,3 +6,11 @@ images:
 - name: router
   newName: quay.io/openperouter/router
   newTag: main
+patches:
+- patch: |-
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: --datapath=from-operator
+  target:
+    kind: Deployment
+    name: webhook

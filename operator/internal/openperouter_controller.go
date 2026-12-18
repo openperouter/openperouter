@@ -36,10 +36,7 @@ import (
 	pkgerrors "github.com/pkg/errors"
 )
 
-const (
-	defaultResourceName = "openperouter"
-	chartPath           = "./bindata/deployment/openperouter"
-)
+const chartPath = "./bindata/deployment/openperouter"
 
 var openperouterChartPath = chartPath // is mocked in tests
 
@@ -80,8 +77,8 @@ func (r *OpenPERouterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, err
 	}
 
-	if req.Name != defaultResourceName {
-		logger.Error("invalidResourceName", "name is:", req.Name, "must be:", defaultResourceName)
+	if req.Name != operatorapi.OpenPERouterName {
+		logger.Error("invalidResourceName", "name is:", req.Name, "must be:", operatorapi.OpenPERouterName)
 		return ctrl.Result{}, nil
 	}
 
@@ -126,7 +123,7 @@ func (r *OpenPERouterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	r.chart, err = helm.NewChart(openperouterChartPath, defaultResourceName, r.Namespace, kubeVersion)
+	r.chart, err = helm.NewChart(openperouterChartPath, operatorapi.OpenPERouterName, r.Namespace, kubeVersion)
 	if err != nil {
 		return err
 	}
