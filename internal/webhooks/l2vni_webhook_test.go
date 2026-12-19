@@ -39,7 +39,7 @@ func TestValidateL2VNICreate(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "new"},
 				Spec:       v1alpha1.L2VNISpec{VNI: 200, RDAssignedNumber: new(int32(42))},
 			},
-			errorString: "duplicate configured rdAssignedNumber 42: L2VNI/new conflicts with L2VNI/existing",
+			errorString: "duplicate configured rdAssignedNumber 42",
 		},
 		{
 			name: "webhook passes (pre-existing l3vni in same VRF)",
@@ -285,8 +285,8 @@ func TestValidateL2VNICreate(t *testing.T) {
 				},
 			},
 			errorString: "subnet overlap in VRF \"vrfa\": " +
-				"IPNet 192.0.2.0/24 (L3VNI default/existingL3VNI) overlaps with IPNet " +
-				"192.0.2.0/24 (L2VNI default/newL2VNI)",
+				"IPNet 192.0.2.0/24 overlaps with IPNet " +
+				"192.0.2.0/24",
 		},
 	}
 	for _, tc := range tcs {

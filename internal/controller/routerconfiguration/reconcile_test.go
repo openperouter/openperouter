@@ -93,7 +93,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 			expectedFailures: []v1alpha1.FailedResource{
 				{Kind: openpeerrors.KindL3VNI, Name: "second", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: "duplicate vni 100:L3VNI/first"},
+					Message: "duplicate vni 100"},
 			},
 			wantConfig: conversion.APIConfigData{
 				L3VNIs: []v1alpha1.L3VNI{
@@ -111,7 +111,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 			expectedFailures: []v1alpha1.FailedResource{
 				{Kind: openpeerrors.KindL3VPN, Name: "second", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: "duplicate configured rdAssignedNumber 100: L3VPN/second conflicts with L3VPN/first"},
+					Message: "duplicate configured rdAssignedNumber 100"},
 			},
 			wantConfig: conversion.APIConfigData{
 				Underlays: srv6Underlays(),
@@ -208,7 +208,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 			expectedFailures: []v1alpha1.FailedResource{
 				{Kind: openpeerrors.KindL2VNI, Name: "second", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: "duplicate vni 200:L2VNI/first"},
+					Message: "duplicate vni 200"},
 			},
 			wantConfig: conversion.APIConfigData{
 				L2VNIs: []v1alpha1.L2VNI{
@@ -229,7 +229,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 			expectedFailures: []v1alpha1.FailedResource{
 				{Kind: openpeerrors.KindL2VNI, Name: "conflict-l2", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: "duplicate vni 300:L3VNI/conflict-l3"},
+					Message: "duplicate vni 300"},
 			},
 			wantConfig: conversion.APIConfigData{
 				L3VNIs: []v1alpha1.L3VNI{
@@ -266,7 +266,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 			expectedFailures: []v1alpha1.FailedResource{
 				{Kind: openpeerrors.KindL3VNI, Name: "second", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: `more than one L3VNI detected in VRF "same-vrf": "/first" already exists`},
+					Message: `more than one L3VNI detected in VRF "same-vrf"`},
 			},
 			wantConfig: conversion.APIConfigData{
 				L3VNIs: []v1alpha1.L3VNI{
@@ -284,7 +284,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 			expectedFailures: []v1alpha1.FailedResource{
 				{Kind: openpeerrors.KindL3VPN, Name: "second", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: `more than one L3VPN detected in VRF "same-vrf": "/first" already exists`},
+					Message: `more than one L3VPN detected in VRF "same-vrf"`},
 			},
 			wantConfig: conversion.APIConfigData{
 				Underlays: srv6Underlays(),
@@ -430,7 +430,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 			expectedFailures: []v1alpha1.FailedResource{
 				{Kind: openpeerrors.KindL3VPN, Name: "bad-l3-vpn", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: `conflict with L3VNI "/good-l3-vni" detected in VRF "vrfA"`},
+					Message: `conflict with L3VNI detected in VRF "vrfA"`},
 			},
 			wantConfig: conversion.APIConfigData{
 				Underlays: srv6Underlays(),
@@ -456,7 +456,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 			expectedFailures: []v1alpha1.FailedResource{
 				{Kind: openpeerrors.KindL3VPN, Name: "bad-l3-vpn", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: `conflict with L3VNI "/good-l3-vni" detected in VRF "vrfA"`},
+					Message: `conflict with L3VNI detected in VRF "vrfA"`},
 				{Kind: openpeerrors.KindL2VNI, Name: "bad-l2", Reason: v1alpha1.FailedResourceReasonDependencyFailed,
 					Message: `referenced L3VPN "bad-l3-vpn" not found`},
 			},
@@ -573,11 +573,11 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 			expectedFailures: []v1alpha1.FailedResource{
 				{Kind: openpeerrors.KindL3VNI, Name: "bad-l3", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: `subnet overlap in VRF "vrfBad": IPNet 10.0.2.0/24 (L2VNI /bad-l2-2) overlaps with IPNet 10.0.2.0/24 (L2VNI /bad-l2-1)`},
+					Message: `subnet overlap in VRF "vrfBad": IPNet 10.0.2.0/24 overlaps with IPNet 10.0.2.0/24`},
 				{Kind: openpeerrors.KindL2VNI, Name: "bad-l2-1", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: `subnet overlap in VRF "vrfBad": IPNet 10.0.2.0/24 (L2VNI /bad-l2-2) overlaps with IPNet 10.0.2.0/24 (L2VNI /bad-l2-1)`},
+					Message: `subnet overlap in VRF "vrfBad": IPNet 10.0.2.0/24 overlaps with IPNet 10.0.2.0/24`},
 				{Kind: openpeerrors.KindL2VNI, Name: "bad-l2-2", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: `subnet overlap in VRF "vrfBad": IPNet 10.0.2.0/24 (L2VNI /bad-l2-2) overlaps with IPNet 10.0.2.0/24 (L2VNI /bad-l2-1)`},
+					Message: `subnet overlap in VRF "vrfBad": IPNet 10.0.2.0/24 overlaps with IPNet 10.0.2.0/24`},
 			},
 			wantConfig: conversion.APIConfigData{
 				L3VNIs: []v1alpha1.L3VNI{
@@ -602,11 +602,11 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			},
 			expectedFailures: []v1alpha1.FailedResource{
 				{Kind: openpeerrors.KindL3VPN, Name: "bad-l3", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: `subnet overlap in VRF "vrfBad": IPNet 10.0.2.0/24 (L2VNI /bad-l2-2) overlaps with IPNet 10.0.2.0/24 (L2VNI /bad-l2-1)`},
+					Message: `subnet overlap in VRF "vrfBad": IPNet 10.0.2.0/24 overlaps with IPNet 10.0.2.0/24`},
 				{Kind: openpeerrors.KindL2VNI, Name: "bad-l2-1", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: `subnet overlap in VRF "vrfBad": IPNet 10.0.2.0/24 (L2VNI /bad-l2-2) overlaps with IPNet 10.0.2.0/24 (L2VNI /bad-l2-1)`},
+					Message: `subnet overlap in VRF "vrfBad": IPNet 10.0.2.0/24 overlaps with IPNet 10.0.2.0/24`},
 				{Kind: openpeerrors.KindL2VNI, Name: "bad-l2-2", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: `subnet overlap in VRF "vrfBad": IPNet 10.0.2.0/24 (L2VNI /bad-l2-2) overlaps with IPNet 10.0.2.0/24 (L2VNI /bad-l2-1)`},
+					Message: `subnet overlap in VRF "vrfBad": IPNet 10.0.2.0/24 overlaps with IPNet 10.0.2.0/24`},
 			},
 			wantConfig: conversion.APIConfigData{
 				Underlays: srv6Underlays(),
@@ -700,9 +700,9 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 			}},
 			expectedFailures: []v1alpha1.FailedResource{
 				{Kind: openpeerrors.KindL3VNI, Name: "b", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: "duplicate configured rdAssignedNumber 700: L3VNI/b conflicts with L3VNI/a"},
+					Message: "duplicate configured rdAssignedNumber 700"},
 				{Kind: openpeerrors.KindL2VNI, Name: "standalone", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: "duplicate configured rdAssignedNumber 800: L2VNI/standalone conflicts with L2VNI/dependent"},
+					Message: "duplicate configured rdAssignedNumber 800"},
 				{Kind: openpeerrors.KindL2VNI, Name: "dependent", Reason: v1alpha1.FailedResourceReasonDependencyFailed,
 					Message: `referenced L3VNI "b" not found`},
 			},

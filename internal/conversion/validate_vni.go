@@ -92,25 +92,28 @@ func FilterValidL2VNIs(l2Vnis []v1alpha1.L2VNI) ([]v1alpha1.L2VNI, error) {
 }
 
 // FilterUniqueL3VNIs removes L3VNIs with duplicate VNI numbers. It returns
-// the filtered L3VNIs as well as a map containing the unique VNI numbers
-// and the name of the corresponding L3VNI for L2VNI conflict checks.
-func FilterUniqueL3VNIs(l3Vnis []v1alpha1.L3VNI) ([]v1alpha1.L3VNI, map[int32]string, error) {
-	existingVNIs := map[int32]string{}
+// the filtered L3VNIs alongside the VNI-to-owner map, for L2VNI duplicate
+// detection.
+func FilterUniqueL3VNIs(l3Vnis []v1alpha1.L3VNI) ([]v1alpha1.L3VNI, map[int32]types.NamespacedName, error) {
+	existingVNIs := map[int32]types.NamespacedName{}
 	reason := v1alpha1.FailedResourceReasonValidationFailed
 	var allErrors []error
 
 	var validL3VNI []v1alpha1.L3VNI
 	for _, l3 := range l3Vnis {
+		owner := types.NamespacedName{Namespace: l3.Namespace, Name: l3.Name}
 		if existing, duplicateFound := existingVNIs[l3.Spec.VNI]; duplicateFound {
+			slog.Debug("l3vni rejected: duplicate vni", "vni", l3.Spec.VNI,
+				"l3vni", owner.String(), "existingOwner", existing.String())
 			allErrors = append(allErrors, &openpeerrors.ResourceError{
 				Obj: v1alpha1.FailedResource{
 					Kind: "L3VNI", Name: l3.Name, Reason: reason,
-					Message: fmt.Sprintf("duplicate vni %d:%s", l3.Spec.VNI, existing),
+					Message: fmt.Sprintf("duplicate vni %d", l3.Spec.VNI),
 				},
 			})
 			continue
 		}
-		existingVNIs[l3.Spec.VNI] = "L3VNI/" + l3.Name
+		existingVNIs[l3.Spec.VNI] = owner
 		validL3VNI = append(validL3VNI, l3)
 	}
 
@@ -121,23 +124,26 @@ func FilterUniqueL3VNIs(l3Vnis []v1alpha1.L3VNI) ([]v1alpha1.L3VNI, map[int32]st
 // L2VNIs that collide with an existing L3VNI VNI number are discarded.
 func FilterUniqueL2VNIs(
 	l2Vnis []v1alpha1.L2VNI,
-	allocatedVNIs map[int32]string,
+	allocatedVNIs map[int32]types.NamespacedName,
 ) ([]v1alpha1.L2VNI, error) {
 	reason := v1alpha1.FailedResourceReasonValidationFailed
 	var allErrors []error
 
 	var validL2 []v1alpha1.L2VNI
 	for _, l2 := range l2Vnis {
+		owner := types.NamespacedName{Namespace: l2.Namespace, Name: l2.Name}
 		if existing, duplicateFound := allocatedVNIs[l2.Spec.VNI]; duplicateFound {
+			slog.Debug("l2vni rejected: duplicate vni", "vni", l2.Spec.VNI,
+				"l2vni", owner.String(), "existingOwner", existing.String())
 			allErrors = append(allErrors, &openpeerrors.ResourceError{
 				Obj: v1alpha1.FailedResource{
 					Kind: "L2VNI", Name: l2.Name, Reason: reason,
-					Message: fmt.Sprintf("duplicate vni %d:%s", l2.Spec.VNI, existing),
+					Message: fmt.Sprintf("duplicate vni %d", l2.Spec.VNI),
 				},
 			})
 			continue
 		}
-		allocatedVNIs[l2.Spec.VNI] = "L2VNI/" + l2.Name
+		allocatedVNIs[l2.Spec.VNI] = owner
 		validL2 = append(validL2, l2)
 	}
 
@@ -146,7 +152,7 @@ func FilterUniqueL2VNIs(
 
 // FilterUniqueL3VNIRDNumbers removes L3VNIs with duplicate configured RD assigned numbers.
 func FilterUniqueL3VNIRDNumbers(vnis []v1alpha1.L3VNI) ([]v1alpha1.L3VNI, error) {
-	owners := map[int32]string{}
+	owners := map[int32]types.NamespacedName{}
 	valid := []v1alpha1.L3VNI{}
 	var errs []error
 	for _, resource := range vnis {
@@ -155,15 +161,17 @@ func FilterUniqueL3VNIRDNumbers(vnis []v1alpha1.L3VNI) ([]v1alpha1.L3VNI, error)
 			continue
 		}
 		number := *resource.Spec.RDAssignedNumber
-		identity := "L3VNI/" + resource.Name
+		owner := types.NamespacedName{Namespace: resource.Namespace, Name: resource.Name}
 		if existing, found := owners[number]; found {
+			slog.Debug("l3vni rejected: duplicate rdAssignedNumber", "rdAssignedNumber", number,
+				"l3vni", owner.String(), "existingOwner", existing.String())
 			errs = append(errs, &openpeerrors.ResourceError{Obj: v1alpha1.FailedResource{
 				Kind: "L3VNI", Name: resource.Name, Reason: v1alpha1.FailedResourceReasonValidationFailed,
-				Message: fmt.Sprintf("duplicate configured rdAssignedNumber %d: %s conflicts with %s", number, identity, existing),
+				Message: fmt.Sprintf("duplicate configured rdAssignedNumber %d", number),
 			}})
 			continue
 		}
-		owners[number] = identity
+		owners[number] = owner
 		valid = append(valid, resource)
 	}
 	return valid, errors.Join(errs...)
@@ -171,7 +179,7 @@ func FilterUniqueL3VNIRDNumbers(vnis []v1alpha1.L3VNI) ([]v1alpha1.L3VNI, error)
 
 // FilterUniqueL2VNIRDNumbers removes L2VNIs with duplicate configured RD assigned numbers.
 func FilterUniqueL2VNIRDNumbers(vnis []v1alpha1.L2VNI) ([]v1alpha1.L2VNI, error) {
-	owners := map[int32]string{}
+	owners := map[int32]types.NamespacedName{}
 	valid := []v1alpha1.L2VNI{}
 	var errs []error
 	for _, resource := range vnis {
@@ -180,15 +188,17 @@ func FilterUniqueL2VNIRDNumbers(vnis []v1alpha1.L2VNI) ([]v1alpha1.L2VNI, error)
 			continue
 		}
 		number := *resource.Spec.RDAssignedNumber
-		identity := "L2VNI/" + resource.Name
+		owner := types.NamespacedName{Namespace: resource.Namespace, Name: resource.Name}
 		if existing, found := owners[number]; found {
+			slog.Debug("l2vni rejected: duplicate rdAssignedNumber", "rdAssignedNumber", number,
+				"l2vni", owner.String(), "existingOwner", existing.String())
 			errs = append(errs, &openpeerrors.ResourceError{Obj: v1alpha1.FailedResource{
 				Kind: "L2VNI", Name: resource.Name, Reason: v1alpha1.FailedResourceReasonValidationFailed,
-				Message: fmt.Sprintf("duplicate configured rdAssignedNumber %d: %s conflicts with %s", number, identity, existing),
+				Message: fmt.Sprintf("duplicate configured rdAssignedNumber %d", number),
 			}})
 			continue
 		}
-		owners[number] = identity
+		owners[number] = owner
 		valid = append(valid, resource)
 	}
 	return valid, errors.Join(errs...)
@@ -463,8 +473,7 @@ func validateOverlayResourcesForNode(
 }
 
 // FilterUniqueVRFsForL3VNIs checks VRF uniqueness among L3VNIs and returns the valid
-// L3VNIs alongside per-resource errors for duplicates. Collects and returns
-// VRFs used by L3VNIs for duplicate detection by FilterUniqueVRFsForL3VPNs.
+// L3VNIs alongside the VRF-to-L3VNI owner map, for the L3VPN cross-check.
 func FilterUniqueVRFsForL3VNIs(l3vnis []v1alpha1.L3VNI) ([]v1alpha1.L3VNI, map[string]types.NamespacedName, error) {
 	reason := v1alpha1.FailedResourceReasonValidationFailed
 	var allErrors []error
@@ -474,10 +483,12 @@ func FilterUniqueVRFsForL3VNIs(l3vnis []v1alpha1.L3VNI) ([]v1alpha1.L3VNI, map[s
 	for _, l3vni := range l3vnis {
 		namespaceName := types.NamespacedName{Namespace: l3vni.Namespace, Name: l3vni.Name}
 		if existing, duplicateFound := vrfToVNI[l3vni.Spec.VRF]; duplicateFound {
+			slog.Debug("l3vni rejected: duplicate vrf", "vrf", l3vni.Spec.VRF,
+				"l3vni", namespaceName.String(), "existingOwner", existing.String())
 			allErrors = append(allErrors, &openpeerrors.ResourceError{
 				Obj: v1alpha1.FailedResource{
 					Kind: "L3VNI", Name: l3vni.Name, Reason: reason,
-					Message: fmt.Sprintf("more than one L3VNI detected in VRF %q: %q already exists", l3vni.Spec.VRF, existing),
+					Message: fmt.Sprintf("more than one L3VNI detected in VRF %q", l3vni.Spec.VRF),
 				},
 			})
 			continue
@@ -811,8 +822,10 @@ func hasSubnetOverlap(vniSubnets subnets) error {
 		// Check if current contains next's first IP (if next is not in current, we know that none of the following
 		// is in current, because all are sorted).
 		if current.subnet.Contains(next.subnet.IP) {
-			return fmt.Errorf("IPNet %s (%s) overlaps with IPNet %s (%s)",
-				next.subnet.String(), next.source, current.subnet.String(), current.source)
+			slog.Debug("subnet rejected: overlap in vrf",
+				"subnet", next.subnet.String(), "owner", next.source,
+				"overlappingSubnet", current.subnet.String(), "overlappingOwner", current.source)
+			return fmt.Errorf("IPNet %s overlaps with IPNet %s", next.subnet.String(), current.subnet.String())
 		}
 	}
 	return nil

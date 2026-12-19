@@ -5,6 +5,7 @@ package conversion
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 
 	"github.com/openperouter/openperouter/api/v1alpha1"
@@ -37,23 +38,25 @@ func FilterValidL3VPNs(l3vpns []v1alpha1.L3VPN) ([]v1alpha1.L3VPN, error) {
 
 // FilterUniqueL3VPNRDNumbers removes L3VPNs with duplicate RD assigned numbers.
 func FilterUniqueL3VPNRDNumbers(l3Vpns []v1alpha1.L3VPN) ([]v1alpha1.L3VPN, error) {
-	allocatedRDAssignedNumberToVPN := map[int32]string{}
+	allocatedRDAssignedNumberToVPN := map[int32]types.NamespacedName{}
 	reason := v1alpha1.FailedResourceReasonValidationFailed
 	var allErrors []error
 
 	var validL3VPN []v1alpha1.L3VPN
 	for _, l3 := range l3Vpns {
+		owner := types.NamespacedName{Namespace: l3.Namespace, Name: l3.Name}
 		if existing, duplicateFound := allocatedRDAssignedNumberToVPN[l3.Spec.RDAssignedNumber]; duplicateFound {
+			slog.Debug("l3vpn rejected: duplicate rdAssignedNumber", "rdAssignedNumber", l3.Spec.RDAssignedNumber,
+				"l3vpn", owner.String(), "existingOwner", existing.String())
 			allErrors = append(allErrors, &openpeerrors.ResourceError{
 				Obj: v1alpha1.FailedResource{
 					Kind: "L3VPN", Name: l3.Name, Reason: reason,
-					Message: fmt.Sprintf("duplicate configured rdAssignedNumber %d: %s conflicts with %s",
-						l3.Spec.RDAssignedNumber, "L3VPN/"+l3.Name, existing),
+					Message: fmt.Sprintf("duplicate configured rdAssignedNumber %d", l3.Spec.RDAssignedNumber),
 				},
 			})
 			continue
 		}
-		allocatedRDAssignedNumberToVPN[l3.Spec.RDAssignedNumber] = "L3VPN/" + l3.Name
+		allocatedRDAssignedNumberToVPN[l3.Spec.RDAssignedNumber] = owner
 		validL3VPN = append(validL3VPN, l3)
 	}
 
@@ -72,19 +75,23 @@ func FilterUniqueVRFsForL3VPNs(l3vpns []v1alpha1.L3VPN, vrfToVNI map[string]type
 	for _, l3vpn := range l3vpns {
 		namespaceName := types.NamespacedName{Namespace: l3vpn.Namespace, Name: l3vpn.Name}
 		if existing, duplicateFound := vrfToVPN[l3vpn.Spec.VRF]; duplicateFound {
+			slog.Debug("l3vpn rejected: duplicate vrf", "vrf", l3vpn.Spec.VRF,
+				"l3vpn", namespaceName.String(), "existingOwner", existing.String())
 			allErrors = append(allErrors, &openpeerrors.ResourceError{
 				Obj: v1alpha1.FailedResource{
 					Kind: "L3VPN", Name: l3vpn.Name, Reason: reason,
-					Message: fmt.Sprintf("more than one L3VPN detected in VRF %q: %q already exists", l3vpn.Spec.VRF, existing),
+					Message: fmt.Sprintf("more than one L3VPN detected in VRF %q", l3vpn.Spec.VRF),
 				},
 			})
 			continue
 		}
 		if existing, duplicateFound := vrfToVNI[l3vpn.Spec.VRF]; duplicateFound {
+			slog.Debug("l3vpn rejected: vrf claimed by l3vni", "vrf", l3vpn.Spec.VRF,
+				"l3vpn", namespaceName.String(), "existingOwner", existing.String())
 			allErrors = append(allErrors, &openpeerrors.ResourceError{
 				Obj: v1alpha1.FailedResource{
 					Kind: "L3VPN", Name: l3vpn.Name, Reason: reason,
-					Message: fmt.Sprintf("conflict with L3VNI %q detected in VRF %q", existing, l3vpn.Spec.VRF),
+					Message: fmt.Sprintf("conflict with L3VNI detected in VRF %q", l3vpn.Spec.VRF),
 				},
 			})
 			continue
