@@ -160,7 +160,7 @@ var _ = Describe("Single Session Baseline", Ordered, func() {
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 	})
 
 	It("verifies L2 and L3 connectivity", func() {

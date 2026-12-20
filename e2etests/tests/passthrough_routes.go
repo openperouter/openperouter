@@ -128,7 +128,7 @@ var _ = Describe("Routes between bgp and the fabric with Underlay in ipv4", Labe
 		})
 
 		AfterEach(func() {
-			dumpIfFails(cs)
+			dumpIfFails()
 			err := Updater.CleanButUnderlay()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(infra.LeafAConfig.Reset()).To(Succeed())
@@ -230,7 +230,7 @@ var _ = Describe("Routes between bgp and the fabric with Underlay in ipv4", Labe
 		})
 
 		AfterEach(func() {
-			dumpIfFails(cs, testNamespace)
+			dumpIfFails(testNamespace)
 		})
 
 		It("host and the pod from each other with the expected ips", func() {

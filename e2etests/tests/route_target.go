@@ -153,7 +153,7 @@ var _ = Describe("Routes with RT between bgp and the fabric", GroutSupport, Orde
 		})
 
 		AfterEach(func() {
-			dumpIfFails(cs)
+			dumpIfFails()
 			err := Updater.CleanButUnderlay()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(infra.LeafAConfig.Configure(infra.EmptyLeafConfig)).To(Succeed())

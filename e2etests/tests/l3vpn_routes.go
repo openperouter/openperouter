@@ -128,7 +128,7 @@ var _ = Describe("SRV6 routes between bgp and the fabric", Ordered, GroutSupport
 
 	Context("with L3VPNs", func() {
 		AfterEach(func() {
-			dumpIfFails(cs)
+			dumpIfFails()
 			Expect(Updater.CleanButUnderlay()).To(Succeed())
 
 			By("Making sure that the leaf configuration is reset for SRv6 after the test")
@@ -320,7 +320,7 @@ var _ = Describe("SRV6 routes between bgp and the fabric", Ordered, GroutSupport
 		})
 
 		AfterEach(func() {
-			dumpIfFails(cs)
+			dumpIfFails()
 			err := Updater.CleanButUnderlay()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(infra.LeafSRV6Config.Reset()).To(Succeed())
@@ -405,7 +405,7 @@ var _ = Describe("SRV6 routes between bgp and the fabric", Ordered, GroutSupport
 		})
 
 		AfterEach(func() {
-			dumpIfFails(cs, testNamespace)
+			dumpIfFails(testNamespace)
 		})
 
 		DescribeTable("should be able to reach the hosts from the test pod and vice versa", func(
@@ -578,7 +578,7 @@ var _ = Describe("SRV6 routes between bgp and the fabric with iBGP testing e2e i
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs, testNamespace)
+		dumpIfFails(testNamespace)
 
 		By("Deleting the test namespace")
 		Expect(k8s.DeleteNamespace(cs, testNamespace)).To(Succeed())

@@ -48,7 +48,7 @@ var _ = Describe("Webhook availability", GroutSupport, func() {
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 		Expect(Updater.CleanAll()).To(Succeed())
 	})
 

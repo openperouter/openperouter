@@ -167,7 +167,7 @@ var _ = Describe("CNI underlay lifecycle", Ordered, func() {
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 	})
 
 	It("keeps the CNI interfaces when the controller pods are restarted", func() {
@@ -333,7 +333,7 @@ var _ = Describe("DHCP underlay lifecycle", Ordered, func() {
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 
 		err := Updater.CleanAll()
 		Expect(err).NotTo(HaveOccurred())

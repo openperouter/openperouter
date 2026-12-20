@@ -67,7 +67,7 @@ var _ = Describe("Systemd Router Restart Resiliency", Label("systemdmode"), Orde
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 	})
 
 	validateTORSessions := func() {
@@ -175,7 +175,7 @@ var _ = Describe("Systemd: Named netns and kernel objects survive FRR container 
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 	})
 
 	It("should preserve named netns and kernel objects when FRR container is killed", func() {
@@ -274,7 +274,7 @@ var _ = Describe("Systemd: Controller auto-recovers when operator deletes named 
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 	})
 
 	It("should auto-recover after ip netns delete and routerpod restart", func() {
@@ -366,7 +366,7 @@ var _ = Describe("Systemd: Data plane continuity during FRR restart", Label("sys
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs, testNamespace)
+		dumpIfFails(testNamespace)
 	})
 
 	It("should maintain data plane during routerpod restart", func() {

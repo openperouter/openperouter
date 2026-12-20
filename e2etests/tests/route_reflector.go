@@ -85,7 +85,7 @@ var _ = Describe("Route Reflector EVPN east/west traffic", Ordered, func() {
 	})
 
 	AfterEach(func() {
-		dumpIfFails(cs)
+		dumpIfFails()
 		Expect(Updater.CleanButUnderlay()).To(Succeed())
 		Expect(k8s.DeleteNamespace(cs, testNamespace)).To(Succeed())
 	})
