@@ -153,9 +153,8 @@ func TestFakeReloadHelper(t *testing.T) {
 		args = args[1:]
 	}
 
-	// vtysh calls are invoked as "-c <command>". The reload tests never have
-	// ISIS in the running config, so return an empty running config and let the
-	// stale-ISIS teardown short-circuit.
+	// vtysh calls are invoked as "-c <command>". The reload tests never trigger
+	// clearStale* helpers, so let the stale-state teardown short-circuit.
 	if len(args) > 0 && args[0] == "-c" {
 		os.Exit(0)
 	}

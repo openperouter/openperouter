@@ -37,6 +37,9 @@ func update(
 	if err := clearStaleISISRouter(path, vtyshRunner); err != nil {
 		return err
 	}
+	if err := clearStaleBFD(path, vtyshRunner); err != nil {
+		return err
+	}
 	if err := reloadAction(path, test); err != nil {
 		return err
 	}
@@ -192,6 +195,40 @@ func clearStaleISISRouter(desiredConfigPath string, vtyshRunner func(...string) 
 	return nil
 }
 
+// clearStaleBFD works around an frr-reload.py bug hit when the last BFD
+// profile is removed: after deleting the profile, frr-reload.py leaves the
+// now empty `bfd` stanza in the running config forever (openperouter issue
+// #1033). Removing the `bfd` node through vtysh before the reload keeps it
+// out of the reloader's diff, so the reload succeeds without the leftover
+// stanza.
+func clearStaleBFD(desiredConfigPath string, vtyshRunner func(...string) (string, error)) error {
+	running, err := vtyshRunner("show running-config")
+	if err != nil {
+		return fmt.Errorf("failed to read running config: %w", err)
+	}
+
+	// Nothing to do if the running config holds no `bfd` stanza.
+	if !hasBFDStanza(running) {
+		return nil
+	}
+
+	desired, err := os.ReadFile(desiredConfigPath)
+	if err != nil {
+		return fmt.Errorf("failed to read desired config %s: %w", desiredConfigPath, err)
+	}
+	// The desired config renders the `bfd` stanza only when it holds BFD
+	// profiles, so a stanza in both configs means the reload manages it.
+	if hasBFDStanza(string(desired)) {
+		return nil
+	}
+
+	slog.Info("clearing stale BFD state before reload")
+	if _, err := vtyshRunner("configure terminal", "no bfd", "end"); err != nil {
+		return fmt.Errorf("failed to clear stale BFD state: %w", err)
+	}
+	return nil
+}
+
 func isisPassiveInterfaces(config string) map[string]struct{} {
 	passiveInterfaces := map[string]struct{}{}
 	currentInterface := ""
@@ -242,4 +279,13 @@ func isisRouterTeardownCommands(instances map[string]struct{}) []string {
 	}
 	commands = append(commands, "end")
 	return commands
+}
+
+func hasBFDStanza(config string) bool {
+	for line := range strings.SplitSeq(config, "\n") {
+		if strings.TrimSpace(line) == "bfd" {
+			return true
+		}
+	}
+	return false
 }
