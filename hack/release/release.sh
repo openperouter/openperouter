@@ -2,10 +2,9 @@
 set -e
 
 if [ -z "$OPENPE_VERSION" ]; then
-    echo "must set the OPENPE_VERSION environment variable"
-    exit -1
+  echo "must set the OPENPE_VERSION environment variable"
+  exit 1
 fi
-
 
 git add charts/openperouter/Chart.lock operator/bindata/deployment/openperouter/Chart.lock
 git commit -a -m "Automated update for release v$OPENPE_VERSION"

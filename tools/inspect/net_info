@@ -2,33 +2,33 @@
 
 # SPDX-License-Identifier:Apache-2.0
 
-readonly NETNS_INFO=(\
-"ip link" \
-"ip address" \
-"ip route" \
-"ip route show table all" \
-"ip -6 route show table all" \
-"ip neigh" \
-"ip -d -s -s link" \
-"ip vrf" \
-"bridge fdb show" \
+readonly NETNS_INFO=(
+  "ip link"
+  "ip address"
+  "ip route"
+  "ip route show table all"
+  "ip -6 route show table all"
+  "ip neigh"
+  "ip -d -s -s link"
+  "ip vrf"
+  "bridge fdb show"
 )
 
 readonly VRF_SHOW="ip -br link show type vrf"
-readonly VRF_INFO=(\
-"ip link show type vrf"
-"ip route show vrf"
-"ip address show vrf"
+readonly VRF_INFO=(
+  "ip link show type vrf"
+  "ip route show vrf"
+  "ip address show vrf"
 )
 
 function print_vrf_info {
   local -r cmd_prefix="$1"
 
-  local -r vrfs=("$($cmd_prefix $VRF_SHOW | awk '{print $1}')")
+  local -r vrfs=("$($cmd_prefix "$VRF_SHOW" | awk '{print $1}')")
   [[ ${#vrfs} -eq 0 ]] && return
 
   echo "### VRFs:"
-  $cmd_prefix $VRF_SHOW
+  $cmd_prefix "$VRF_SHOW"
 
   for vrf in "${vrfs[@]}"; do
     echo "### VRF [$vrf] info:"
@@ -46,16 +46,16 @@ NETNS=${NETNS:-""}
 cmd_prefix=""
 dump_vrfs_info=0
 if [ -n "$NETNS" ]; then
-	cmd_prefix="ip netns exec $NETNS"
-	dump_vrfs_info=1
+  cmd_prefix="ip netns exec $NETNS"
+  dump_vrfs_info=1
 fi
 
 echo "### Networking info:"
 for cmd in "${NETNS_INFO[@]}"; do
-	c="$cmd_prefix $cmd"
-	echo "$ $c"
-	$c
-	echo ""
+  c="$cmd_prefix $cmd"
+  echo "$ $c"
+  $c
+  echo ""
 done
 echo "###"
 echo ""

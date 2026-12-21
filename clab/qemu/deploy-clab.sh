@@ -16,42 +16,43 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLAB_DIR="${SCRIPT_DIR}/.."
 
 # shellcheck disable=SC1091
+# shellcheck source=/dev/null
 source "${CLAB_DIR}/common.sh"
 
 # Containerlab reconfigures by lab name. Other topologies also use 'kind'.
 kind_containers=$(${CONTAINER_ENGINE_CLI} ps -aq --filter label=containerlab=kind)
 for container in ${kind_containers}; do
-    topology=$(${CONTAINER_ENGINE_CLI} container inspect \
-        --format '{{index .Config.Labels "clab-topo-file"}}' "${container}")
-    if [[ "${topology}" != "${SCRIPT_DIR}/kind.clab.yml" ]]; then
-        echo "ERROR: Containerlab name 'kind' is already in use by ${topology}." >&2
-        exit 1
-    fi
+  topology=$(${CONTAINER_ENGINE_CLI} container inspect \
+    --format '{{index .Config.Labels "clab-topo-file"}}' "${container}")
+  if [[ "${topology}" != "${SCRIPT_DIR}/kind.clab.yml" ]]; then
+    echo "ERROR: Containerlab name 'kind' is already in use by ${topology}." >&2
+    exit 1
+  fi
 done
 
 if ${CONTAINER_ENGINE_CLI} container inspect clab-kind-pe-kind-control-plane >/dev/null 2>&1; then
-    if ! ${CONTAINER_ENGINE_CLI} container inspect clab-kind-pe-kind-worker >/dev/null 2>&1; then
-        echo "ERROR: Existing kind lab has no QEMU worker. Clean it before deploying the two-node lab." >&2
-        exit 1
-    fi
-    echo "Containerlab topology 'kind' is already deployed, skipping deploy."
+  if ! ${CONTAINER_ENGINE_CLI} container inspect clab-kind-pe-kind-worker >/dev/null 2>&1; then
+    echo "ERROR: Existing kind lab has no QEMU worker. Clean it before deploying the two-node lab." >&2
+    exit 1
+  fi
+  echo "Containerlab topology 'kind' is already deployed, skipping deploy."
 else
-    # containerlab's bridge nodes attach to pre-existing Linux bridges; unlike
-    # regular nodes, containerlab does not create these interfaces for us.
-    for bridge in leafkind1-sw leafkind2-sw; do
-        if [[ ! -d "/sys/class/net/${bridge}" ]]; then
-            echo "Creating bridge ${bridge}"
-            sudo ip link add name "${bridge}" type bridge
-        fi
-        sudo ip link set dev "${bridge}" up
-    done
+  # containerlab's bridge nodes attach to pre-existing Linux bridges; unlike
+  # regular nodes, containerlab does not create these interfaces for us.
+  for bridge in leafkind1-sw leafkind2-sw; do
+    if [[ ! -d "/sys/class/net/${bridge}" ]]; then
+      echo "Creating bridge ${bridge}"
+      sudo ip link add name "${bridge}" type bridge
+    fi
+    sudo ip link set dev "${bridge}" up
+  done
 
-    # Generate leaf FRR configs
-    "${CLAB_DIR}/scripts/02-leaf-configs.sh"
+  # Generate leaf FRR configs
+  "${CLAB_DIR}/scripts/02-leaf-configs.sh"
 
-    # Deploy containerlab topology
-    export CLAB_TOPOLOGY="qemu/kind.clab.yml"
-    "${CLAB_DIR}/scripts/04-containerlab-deploy.sh"
+  # Deploy containerlab topology
+  export CLAB_TOPOLOGY="qemu/kind.clab.yml"
+  "${CLAB_DIR}/scripts/04-containerlab-deploy.sh"
 fi
 
 # Assign fabric IPs to clab containers (PE IPs come from vm/setup.sh).

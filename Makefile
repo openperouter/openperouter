@@ -190,6 +190,8 @@ HELM ?= $(LOCALBIN)/helm
 KUBECONFIG_PATH ?= $(LOCALBIN)/kubeconfig
 APIDOCSGEN ?= $(LOCALBIN)/crd-ref-docs
 HUGO ?= $(LOCALBIN)/hugo
+SHELLCHECK ?= $(LOCALBIN)/shellcheck
+SHFMT ?= $(LOCALBIN)/shfmt
 export KUBECONFIG=$(KUBECONFIG_PATH)
 
 .PHONY: benchmarkcheck
@@ -210,6 +212,8 @@ HELM_VERSION ?= v3.12.3
 HELM_DOCS_VERSION ?= v1.14.2
 APIDOCSGEN_VERSION ?= v0.3.0
 HUGO_VERSION ?= v0.147.8
+SHELLCHECK_VERSION ?= v0.10.0
+SHFMT_VERSION ?= 3.12.0
 
 # Kind node image configuration
 KIND_NODE_VERSION ?= v1.32.2
@@ -395,6 +399,34 @@ $(KIND): $(LOCALBIN)
 	test -s $(LOCALBIN)/kind && $(LOCALBIN)/kind --version | grep -q $(KIND_VERSION) || \
 	GOBIN=$(LOCALBIN) go install sigs.k8s.io/kind@$(KIND_VERSION)
 
+.PHONY: shellcheck
+shellcheck: $(SHELLCHECK) ## Download shellcheck locally if necessary.
+$(SHELLCHECK): $(LOCALBIN)
+	@if [ ! -x $(SHELLCHECK) ] || ! $(SHELLCHECK) --version | grep -q "version: $(SHELLCHECK_VERSION:v%=%)"; then \
+		set -e ;\
+		OS=$$(go env GOOS) && ARCH=$$(go env GOARCH) && \
+		case "$${OS}-$${ARCH}" in \
+			linux-amd64) SHELLCHECK_ASSET=linux.x86_64 ;;\
+			linux-arm64) SHELLCHECK_ASSET=linux.aarch64 ;;\
+			darwin-amd64) SHELLCHECK_ASSET=darwin.x86_64 ;;\
+			darwin-arm64) SHELLCHECK_ASSET=darwin.aarch64 ;;\
+			*) echo "unsupported platform: $${OS}-$${ARCH}" >&2 ; exit 1 ;;\
+		esac ;\
+		curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/$(SHELLCHECK_VERSION)/shellcheck-$(SHELLCHECK_VERSION).$${SHELLCHECK_ASSET}.tar.xz" \
+			| tar -xJ -C $(LOCALBIN) --strip-components=1 "shellcheck-$(SHELLCHECK_VERSION)/shellcheck" ;\
+		chmod +x $(SHELLCHECK) ;\
+	fi
+
+.PHONY: shfmt
+shfmt: $(SHFMT) ## Download shfmt locally if necessary.
+$(SHFMT): $(LOCALBIN)
+	@if [ ! -x $(SHFMT) ] || ! $(SHFMT) --version | grep -q $(SHFMT_VERSION); then \
+		set -e ;\
+		OS=$$(go env GOOS) && ARCH=$$(go env GOARCH) && \
+		curl -fsSLo $(SHFMT) "https://github.com/mvdan/sh/releases/download/v$(SHFMT_VERSION)/shfmt_v$(SHFMT_VERSION)_$${OS}_$${ARCH}" ;\
+		chmod +x $(SHFMT) ;\
+	fi
+
 .PHONY: crd-ref-docs
 crd-ref-docs: $(APIDOCSGEN) ## Download the api-doc-gen tool locally if necessary.
 $(APIDOCSGEN): $(LOCALBIN)
@@ -497,11 +529,22 @@ $(GOLANGCI_LINT_CUSTOM_BIN): .custom-gcl.yml
 	hack/golangci-lint.sh build
 
 .PHONY: lint
-lint: $(GOLANGCI_LINT_CUSTOM_BIN)
+lint: shell-lint $(GOLANGCI_LINT_CUSTOM_BIN)
 	CONTAINER_ENGINE=$(CONTAINER_ENGINE) \
 	GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) \
 	GOLANGCI_LINT_CACHE=$(GOLANGCI_LINT_CACHE) \
 	hack/golangci-lint.sh run
+
+.PHONY: shell-lint
+shell-lint: $(SHELLCHECK) $(SHFMT)
+	scripts=() ;\
+	while IFS= read -r -d '' file; do \
+		if [[ "$$file" == *.sh ]] || head -n 1 "$$file" | grep -qE '^#!/(usr/bin/env )?bash'; then \
+			scripts+=("$$file") ;\
+		fi ;\
+	done < <(git ls-files -z) ;\
+	$(SHELLCHECK) "$${scripts[@]}" ;\
+	$(SHFMT) -d -i 2 -ci -ln bash "$${scripts[@]}"
 
 .PHONY: bumplicense
 bumplicense:

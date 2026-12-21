@@ -17,6 +17,7 @@ Project layout, build commands, and test instructions are documented in @website
 ### Coding style
 
 Follow the coding guidelines in @CODING_STYLE.md — read it before writing or reviewing code.
+ShellCheck and shfmt must pass for Bash scripts.
 
 ### Testing Strategy
 

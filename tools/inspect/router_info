@@ -3,56 +3,56 @@
 # SPDX-License-Identifier:Apache-2.0
 
 function run_vtysh() {
-	local -r description="$1"
-	local -r command="$2"
+  local -r description="$1"
+  local -r command="$2"
 
-	echo "######## ${description}"
-	echo "$ timeout 10s vtysh -c '${command}'"
-	run_router_command timeout 10s vtysh -c "$command"
-	echo
+  echo "######## ${description}"
+  echo "$ timeout 10s vtysh -c '${command}'"
+  run_router_command timeout 10s vtysh -c "$command"
+  echo
 }
 
 function run_command() {
-	local -r description="$1"
-	shift
+  local -r description="$1"
+  shift
 
-	echo "######## ${description}"
-	echo "$ $*"
-	"$@"
-	echo
+  echo "######## ${description}"
+  echo "$ $*"
+  "$@"
+  echo
 }
 
 function run_router_command() {
-	if [[ -n ${NETNS:-} ]]; then
-		ip netns exec "$NETNS" "$@"
-		return
-	fi
-	"$@"
+  if [[ -n ${NETNS:-} ]]; then
+    ip netns exec "$NETNS" "$@"
+    return
+  fi
+  "$@"
 }
 
 function get_neighbors_addr() {
-	local -r address_family="$1"
-	run_router_command timeout 10s vtysh -c "show bgp ${address_family} neighbors" 2>/dev/null \
-		| sed -n 's/^BGP neighbor is \([^,]*\),.*/\1/p'
+  local -r address_family="$1"
+  run_router_command timeout 10s vtysh -c "show bgp ${address_family} neighbors" 2>/dev/null |
+    sed -n 's/^BGP neighbor is \([^,]*\),.*/\1/p'
 }
 
 function dump_neighbor_routes() {
-	local -r address_family="$1"
-	local -a neighbors=()
-	mapfile -t neighbors < <(get_neighbors_addr "$address_family")
-	if [[ ${#neighbors[@]} -eq 0 ]]; then
-		return
-	fi
+  local -r address_family="$1"
+  local -a neighbors=()
+  mapfile -t neighbors < <(get_neighbors_addr "$address_family")
+  if [[ ${#neighbors[@]} -eq 0 ]]; then
+    return
+  fi
 
-	for neighbor in "${neighbors[@]}"; do
-		for command in \
-			"show bgp ${address_family} neighbors ${neighbor} advertised-routes" \
-			"show bgp ${address_family} neighbors ${neighbor} advertised-routes detail" \
-			"show bgp ${address_family} neighbors ${neighbor} received-routes" \
-			"show bgp ${address_family} neighbors ${neighbor} graceful-restart"; do
-			run_vtysh "$command" "$command"
-		done
-	done
+  for neighbor in "${neighbors[@]}"; do
+    for command in \
+      "show bgp ${address_family} neighbors ${neighbor} advertised-routes" \
+      "show bgp ${address_family} neighbors ${neighbor} advertised-routes detail" \
+      "show bgp ${address_family} neighbors ${neighbor} received-routes" \
+      "show bgp ${address_family} neighbors ${neighbor} graceful-restart"; do
+      run_vtysh "$command" "$command"
+    done
+  done
 }
 
 echo "### Routing infrastructure info:"
@@ -93,5 +93,5 @@ run_command "bridge fdb show" run_router_command bridge fdb show
 echo "###"
 
 if [[ -r /etc/frr/frr.log ]]; then
-	run_command "cat /etc/frr/frr.log" cat /etc/frr/frr.log
+  run_command "cat /etc/frr/frr.log" cat /etc/frr/frr.log
 fi

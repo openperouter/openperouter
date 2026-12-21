@@ -8,6 +8,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # shellcheck disable=SC1091
+# shellcheck source=/dev/null
 source "${SCRIPT_DIR}/qemu-common.sh"
 
 readonly SSH_WAIT_SECONDS=300
@@ -23,47 +24,47 @@ readonly WORKER=pe-kind-worker
 readonly CONTROL_PLANE_SSH_PORT="${QEMU_SSH_PORT}"
 
 wait_for_ssh() {
-    local description=$1
-    local elapsed=0
+  local description=$1
+  local elapsed=0
 
-    echo "Waiting for the VM ${description}..."
-    until ssh_vm true 2>/dev/null; do
-        if ((elapsed >= SSH_WAIT_SECONDS)); then
-            echo "ERROR: VM was not SSH-reachable within ${SSH_WAIT_SECONDS}s." >&2
-            return 1
-        fi
-        sleep 5
-        elapsed=$((elapsed + 5))
-        echo "  waited ${elapsed}s / ${SSH_WAIT_SECONDS}s"
-    done
+  echo "Waiting for the VM ${description}..."
+  until ssh_vm true 2>/dev/null; do
+    if ((elapsed >= SSH_WAIT_SECONDS)); then
+      echo "ERROR: VM was not SSH-reachable within ${SSH_WAIT_SECONDS}s." >&2
+      return 1
+    fi
+    sleep 5
+    elapsed=$((elapsed + 5))
+    echo "  waited ${elapsed}s / ${SSH_WAIT_SECONDS}s"
+  done
 }
 
 configure_guest() {
-    local name=$1
-    local cluster_ip=$2
-    local cluster_ipv6=$3
-    local underlay_host=$4
-    local rc
+  local name=$1
+  local cluster_ip=$2
+  local cluster_ipv6=$3
+  local underlay_host=$4
+  local rc
 
-    wait_for_ssh "${name} to become SSH-reachable"
-    ssh_vm "sudo cloud-init status --wait --long" || {
-        rc=$?
-        # Cloud-init uses exit code 2 for recoverable warnings.
-        if [[ $rc -ne 2 ]]; then
-            return "$rc"
-        fi
-    }
-
-    # The IOMMU arguments and persistent NIC names take effect after reboot.
-    if ! ssh_vm "grep -qw intel_iommu=on /proc/cmdline"; then
-        echo "Rebooting ${name} to apply its kernel and NIC configuration..."
-        ssh_vm "sudo reboot" || true
-        sleep 10
-        wait_for_ssh "${name} to return after reboot"
+  wait_for_ssh "${name} to become SSH-reachable"
+  ssh_vm "sudo cloud-init status --wait --long" || {
+    rc=$?
+    # Cloud-init uses exit code 2 for recoverable warnings.
+    if [[ $rc -ne 2 ]]; then
+      return "$rc"
     fi
+  }
 
-    echo "Configuring ${name} network interfaces..."
-    ssh_vm sudo bash -s -- "${name}" "${cluster_ip}" "${cluster_ipv6}" "${underlay_host}" <<'EOF'
+  # The IOMMU arguments and persistent NIC names take effect after reboot.
+  if ! ssh_vm "grep -qw intel_iommu=on /proc/cmdline"; then
+    echo "Rebooting ${name} to apply its kernel and NIC configuration..."
+    ssh_vm "sudo reboot" || true
+    sleep 10
+    wait_for_ssh "${name} to return after reboot"
+  fi
+
+  echo "Configuring ${name} network interfaces..."
+  ssh_vm sudo bash -s -- "${name}" "${cluster_ip}" "${cluster_ipv6}" "${underlay_host}" <<'EOF'
 set -euo pipefail
 hostnamectl set-hostname "$1"
 cluster_ip=$2
@@ -115,9 +116,9 @@ ssh_vm "sudo k3s kubectl wait --for=condition=Ready node/${WORKER} --timeout=300
 
 echo "Writing kubeconfig to ${KUBECONFIG_PATH}..."
 mkdir -p "$(dirname "${KUBECONFIG_PATH}")"
-ssh_vm "sudo cat /etc/rancher/k3s/k3s.yaml" \
-    | sed "s|https://127.0.0.1:6443|https://127.0.0.1:${K8S_PORT}|" \
-    > "${KUBECONFIG_PATH}"
+ssh_vm "sudo cat /etc/rancher/k3s/k3s.yaml" |
+  sed "s|https://127.0.0.1:6443|https://127.0.0.1:${K8S_PORT}|" \
+    >"${KUBECONFIG_PATH}"
 
 export KUBECONFIG="${KUBECONFIG_PATH}"
 
@@ -125,8 +126,8 @@ echo "Deploying FRR-k8s..."
 "${KUBECTL}" apply -k "${SCRIPT_DIR}/../../kind/frr-k8s"
 
 for port in "${CONTROL_PLANE_SSH_PORT}" "${QEMU_WORKER_SSH_PORT}"; do
-    echo "Installing CNI plugins on the VM at SSH port ${port}..."
-    QEMU_SSH_PORT="${port}" ssh_vm sudo bash -s -- "${CNI_PLUGINS_VERSION}" <<'EOF'
+  echo "Installing CNI plugins on the VM at SSH port ${port}..."
+  QEMU_SSH_PORT="${port}" ssh_vm sudo bash -s -- "${CNI_PLUGINS_VERSION}" <<'EOF'
 set -euo pipefail
 cni_plugins_version=$1
 

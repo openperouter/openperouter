@@ -2,7 +2,8 @@
 set -euo pipefail
 set -x
 
-pushd "$(dirname $(readlink -f $0))"
+pushd "$(dirname "$(readlink -f "$0")")"
+# shellcheck source=/dev/null
 source common.sh
 
 CALICO_MODE=${CALICO_MODE:-false}
@@ -15,33 +16,33 @@ CORE_DUMP_DIR="${KIND_EXPORT_LOGS}/core_dumps"
 
 # Get cluster names from command line arguments or environment variable, default to single cluster
 if [[ $# -gt 0 ]]; then
-    # Use command line arguments as cluster names
-    CLUSTER_ARRAY=("$@")
+  # Use command line arguments as cluster names
+  CLUSTER_ARRAY=("$@")
 elif [[ -n "${CLUSTER_NAMES:-}" ]]; then
-    # Convert space-separated string to array
-    read -ra CLUSTER_ARRAY <<< "$CLUSTER_NAMES"
+  # Convert space-separated string to array
+  read -ra CLUSTER_ARRAY <<<"$CLUSTER_NAMES"
 else
-    # Default to single cluster
-    CLUSTER_ARRAY=("pe-kind")
+  # Default to single cluster
+  CLUSTER_ARRAY=("pe-kind")
 fi
 
 # Check if clusters already exist
 for cluster_name in "${CLUSTER_ARRAY[@]}"; do
-    clusters=$(${KIND_COMMAND} get clusters)
-    for cluster in $clusters; do
-        if [[ $cluster == "$cluster_name" ]]; then
-            echo "Cluster ${cluster_name} already exists"
-            exit 0
-        fi
-    done
+  clusters=$(${KIND_COMMAND} get clusters)
+  for cluster in $clusters; do
+    if [[ $cluster == "$cluster_name" ]]; then
+      echo "Cluster ${cluster_name} already exists"
+      exit 0
+    fi
+  done
 done
 
 # Determine mode for logging
 if [[ ${#CLUSTER_ARRAY[@]} -gt 1 ]]; then
-    CLUSTER_MODE="multi"
-    export IP_MAP_FILE="multicluster/ip_map.txt"
+  CLUSTER_MODE="multi"
+  export IP_MAP_FILE="multicluster/ip_map.txt"
 else
-    CLUSTER_MODE="single"
+  CLUSTER_MODE="single"
 fi
 
 echo "=== Starting ${CLUSTER_MODE} cluster deployment ==="
@@ -93,24 +94,24 @@ echo "=== 11/11 Veth monitoring ==="
 # we might run into issues with SELinux in such a scenario. E.g., on Fedora,
 # this requires setenforce 0 or building a custom selinux module.
 setup_coredumps() {
-    if [[ "$COREDUMP" != "true" ]]; then
-        return
-    fi
-    mkdir -p "${CORE_DUMP_DIR}"
-    sudo sysctl -w kernel.core_pattern="|/usr/bin/dd of=${CORE_DUMP_DIR}/core.%E.%P.%h.%s.%t bs=1M status=none"
+  if [[ "$COREDUMP" != "true" ]]; then
+    return
+  fi
+  mkdir -p "${CORE_DUMP_DIR}"
+  sudo sysctl -w kernel.core_pattern="|/usr/bin/dd of=${CORE_DUMP_DIR}/core.%E.%P.%h.%s.%t bs=1M status=none"
 }
 
 setup_coredumps
 
 echo "=== ${CLUSTER_MODE^} cluster deployment completed ==="
 if [[ "$CLUSTER_MODE" == "single" ]]; then
-    echo "Cluster created: ${CLUSTER_ARRAY[0]} (kubeconfig: ${KUBECONFIG_PATH})"
+  echo "Cluster created: ${CLUSTER_ARRAY[0]} (kubeconfig: ${KUBECONFIG_PATH})"
 else
-    echo "Clusters created:"
-    for cluster_name in "${CLUSTER_ARRAY[@]}"; do
-        echo "  - ${cluster_name} (kubeconfig: ${KUBECONFIG_PATH}-${cluster_name})"
-    done
-    echo "Default kubeconfig: ${KUBECONFIG_PATH} (points to cluster ${CLUSTER_ARRAY[0]})"
+  echo "Clusters created:"
+  for cluster_name in "${CLUSTER_ARRAY[@]}"; do
+    echo "  - ${cluster_name} (kubeconfig: ${KUBECONFIG_PATH}-${cluster_name})"
+  done
+  echo "Default kubeconfig: ${KUBECONFIG_PATH} (points to cluster ${CLUSTER_ARRAY[0]})"
 fi
 
 popd

@@ -55,4 +55,3 @@ ip link set vni300 master br300 addrgenmode none
 ip link set vni300 type bridge_slave neigh_suppress on learning off
 ip link set vni300 up
 ip link set br300 up
-

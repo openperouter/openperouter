@@ -17,7 +17,7 @@ cd "${SCRIPT_DIR}"
 
 # Build the image
 ${CONTAINER_ENGINE} build \
-    --build-arg KIND_NODE_VERSION="${KIND_NODE_VERSION}" \
-    -t "${IMG}" \
-    -f Dockerfile \
-    .
+  --build-arg KIND_NODE_VERSION="${KIND_NODE_VERSION}" \
+  -t "${IMG}" \
+  -f Dockerfile \
+  .

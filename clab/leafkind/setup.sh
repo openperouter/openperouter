@@ -2,20 +2,20 @@
 set -euo pipefail
 
 case "$(hostname)" in
-    leafkind1)
-        vtep=192.0.2.11
-        router_mac=aa:bb:cc:00:40:91
-        address=198.18.21.1/24
-        ;;
-    leafkind2)
-        vtep=192.0.2.12
-        router_mac=aa:bb:cc:00:40:92
-        address=198.18.22.1/24
-        ;;
-    *)
-        echo "Unsupported leaf hostname: $(hostname)" >&2
-        exit 1
-        ;;
+  leafkind1)
+    vtep=192.0.2.11
+    router_mac=aa:bb:cc:00:40:91
+    address=198.18.21.1/24
+    ;;
+  leafkind2)
+    vtep=192.0.2.12
+    router_mac=aa:bb:cc:00:40:92
+    address=198.18.22.1/24
+    ;;
+  *)
+    echo "Unsupported leaf hostname: $(hostname)" >&2
+    exit 1
+    ;;
 esac
 
 # The split-horizon EVPN and SRv6 tests share this permanent VRF on both leaves.
