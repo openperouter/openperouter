@@ -20,15 +20,19 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-readonly SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE}")"/.. && pwd)"
+SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")"/.. && pwd)"
+readonly SCRIPT_ROOT
 
 # Keep outer module cache so we don't need to redownload them each time.
 # The build cache already is persisted.
-readonly GOMODCACHE="$(go env GOMODCACHE)"
+GOMODCACHE="$(go env GOMODCACHE)"
+readonly GOMODCACHE
 readonly GO111MODULE="on"
 readonly GOFLAGS="-mod=readonly"
-readonly GOPATH="$(mktemp -d)"
-readonly MIN_REQUIRED_GO_VER="$(go list -m -f '{{.GoVersion}}')"
+GOPATH="$(mktemp -d)"
+readonly GOPATH
+MIN_REQUIRED_GO_VER="$(go list -m -f '{{.GoVersion}}')"
+readonly MIN_REQUIRED_GO_VER
 
 function go_version_matches {
   go version | perl -ne "exit 1 unless m{go version go([0-9]+.[0-9]+)}; exit 1 if (\$1 < ${MIN_REQUIRED_GO_VER})"
@@ -48,7 +52,7 @@ export GOMODCACHE GO111MODULE GOFLAGS GOPATH
 mkdir -p "$GOPATH/src/github.com/metallb"
 ln -s "${SCRIPT_ROOT}" "$GOPATH/src/github.com/metallb/frr-k8s"
 
-echo $GOPATH
+echo "$GOPATH"
 readonly OUTPUT_PKG=github.com/metallb/frr-k8s/pkg/client
 readonly APIS_PKG=github.com/metallb/frr-k8s
 readonly CLIENTSET_NAME=versioned
@@ -57,14 +61,12 @@ readonly VERSIONS=(v1beta1)
 
 INPUT_DIRS_SPACE=""
 INPUT_DIRS_COMMA=""
-for VERSION in "${VERSIONS[@]}"
-do
+for VERSION in "${VERSIONS[@]}"; do
   INPUT_DIRS_SPACE+="${APIS_PKG}/api/${VERSION} "
   INPUT_DIRS_COMMA+="${APIS_PKG}/api/${VERSION},"
 done
 INPUT_DIRS_SPACE="${INPUT_DIRS_SPACE%,}" # drop trailing space
 INPUT_DIRS_COMMA="${INPUT_DIRS_COMMA%,}" # drop trailing comma
-
 
 if [[ "${VERIFY_CODEGEN:-}" == "true" ]]; then
   echo "Running in verification mode"
@@ -73,10 +75,6 @@ fi
 
 readonly COMMON_FLAGS="${VERIFY_FLAG:-} --go-header-file ${SCRIPT_ROOT}/hack/boilerplate.go.txt"
 
-# throw away
-new_report="$(mktemp -t "$(basename "$0").api_violations.XXXXXX")"
-
-
 echo "Generating clientset at ${OUTPUT_PKG}/${CLIENTSET_PKG_NAME}"
 go run k8s.io/code-generator/cmd/client-gen@v0.31.0 \
   --clientset-name "${CLIENTSET_NAME}" \
@@ -84,14 +82,14 @@ go run k8s.io/code-generator/cmd/client-gen@v0.31.0 \
   --input "${INPUT_DIRS_COMMA//${APIS_PKG}/}" \
   --output-dir "pkg/client/${CLIENTSET_PKG_NAME}" \
   --output-pkg "${OUTPUT_PKG}/${CLIENTSET_PKG_NAME}" \
-  ${COMMON_FLAGS}
+  "${COMMON_FLAGS}"
 
 echo "Generating listers at ${OUTPUT_PKG}/listers"
 go run k8s.io/code-generator/cmd/lister-gen@v0.31.0 \
   --output-dir "pkg/client/listers" \
   --output-pkg "${OUTPUT_PKG}/listers" \
-  ${COMMON_FLAGS} \
-  ${INPUT_DIRS_SPACE}
+  "${COMMON_FLAGS}" \
+  "${INPUT_DIRS_SPACE}"
 
 echo "Generating informers at ${OUTPUT_PKG}/informers"
 go run k8s.io/code-generator/cmd/informer-gen@v0.31.0 \
@@ -99,5 +97,5 @@ go run k8s.io/code-generator/cmd/informer-gen@v0.31.0 \
   --listers-package "${OUTPUT_PKG}/listers" \
   --output-dir "pkg/client/informers" \
   --output-pkg "${OUTPUT_PKG}/informers" \
-  ${COMMON_FLAGS} \
-  ${INPUT_DIRS_SPACE}
+  "${COMMON_FLAGS}" \
+  "${INPUT_DIRS_SPACE}"

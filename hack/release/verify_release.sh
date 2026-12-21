@@ -13,12 +13,12 @@ export OPENPE_VERSION
 WORKTREE_DIR=""
 
 cleanup() {
-    if [ -n "$WORKTREE_DIR" ] && [ -d "$WORKTREE_DIR" ]; then
-        echo ""
-        echo "Cleaning up worktree..."
-        cd "$ROOT_DIR"
-        git worktree remove --force "$WORKTREE_DIR" 2>/dev/null || rm -rf "$WORKTREE_DIR"
-    fi
+  if [ -n "$WORKTREE_DIR" ] && [ -d "$WORKTREE_DIR" ]; then
+    echo ""
+    echo "Cleaning up worktree..."
+    cd "$ROOT_DIR"
+    git worktree remove --force "$WORKTREE_DIR" 2>/dev/null || rm -rf "$WORKTREE_DIR"
+  fi
 }
 
 trap cleanup EXIT
@@ -30,7 +30,6 @@ echo "================================================"
 
 # Create a temporary worktree
 WORKTREE_DIR=$(mktemp -d)
-BRANCH_NAME=$(git -C "$ROOT_DIR" rev-parse --abbrev-ref HEAD)
 
 git -C "$ROOT_DIR" worktree add --detach "$WORKTREE_DIR" HEAD
 

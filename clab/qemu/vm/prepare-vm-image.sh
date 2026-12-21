@@ -20,16 +20,16 @@ mkdir -p "${SCRIPT_DIR}"
 # qemu-img resize needs an exclusive write lock, so skip when the image
 # already exists (a running VM may hold it).
 if [[ -f "${VM_IMAGE}" ]]; then
-    echo "Base image already exists at ${VM_IMAGE}, skipping download and resize."
-    exit 0
+  echo "Base image already exists at ${VM_IMAGE}, skipping download and resize."
+  exit 0
 fi
 
 echo "Downloading Fedora Cloud ${FEDORA_VERSION} base image... (${FEDORA_IMAGE_URL})"
 temporary_image="${VM_IMAGE}.tmp"
 trap 'rm -f "${temporary_image}"' EXIT
 if ! curl -fSL -o "${temporary_image}" "${FEDORA_IMAGE_URL}"; then
-    echo "Primary URL failed, trying archive mirror... (${FEDORA_ARCHIVE_URL})"
-    curl -fSL -o "${temporary_image}" "${FEDORA_ARCHIVE_URL}"
+  echo "Primary URL failed, trying archive mirror... (${FEDORA_ARCHIVE_URL})"
+  curl -fSL -o "${temporary_image}" "${FEDORA_ARCHIVE_URL}"
 fi
 echo "Resizing VM image to 20G..."
 qemu-img resize "${temporary_image}" 20G

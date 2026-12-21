@@ -2,8 +2,8 @@
 set -e
 
 if [ -z "$OPENPE_VERSION" ]; then
-    echo "must set the OPENPE_VERSION environment variable"
-    exit -1
+  echo "must set the OPENPE_VERSION environment variable"
+  exit 1
 fi
 
 sed -i "s/newTag:.*$/newTag: v$OPENPE_VERSION/" config/pods/kustomization.yaml

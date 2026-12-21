@@ -7,12 +7,12 @@
 # Further investigation is needed if this is required every time, or after bringing
 # up the first VRF only (the setting isn't accessible when no VRFs were ever configured).
 add_vrf() {
-    local vrf_name
-    local table_number
-    vrf_name="$1"
-    table_number="$2"
-    ip link add "${vrf_name}" type vrf table "${table_number}"
-    sysctl -w net.vrf.strict_mode=1
+  local vrf_name
+  local table_number
+  vrf_name="$1"
+  table_number="$2"
+  ip link add "${vrf_name}" type vrf table "${table_number}"
+  sysctl -w net.vrf.strict_mode=1
 }
 
 # this is to avoid to loose the ipv6 address after attaching to the vrf

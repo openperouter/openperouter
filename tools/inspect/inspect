@@ -6,7 +6,7 @@ set -ueo pipefail
 
 SCRIPT_DIR="$(dirname "$(realpath -s "$0")")"
 
-# script for collecting routing infrastructure information 
+# script for collecting routing infrastructure information
 readonly ROUTER_INFO_SCRIPT="${SCRIPT_DIR}/router_info"
 # script for collecting network information
 readonly NET_INFO_SCRIPT="${SCRIPT_DIR}/net_info"
@@ -21,211 +21,211 @@ readonly NETNS="perouter"
 # grout device state directory, as mounted in the router infra container
 readonly DEVICE_STATE_DIR="/var/run/grout/device-state"
 # openperouter system resources to collect
-readonly CORE_RESOURCES=(\
-	"daemonsets" \
-	"deployments" \
-	"pods" \
-	"services" \
-	"configmaps" \
-	"roles" \
-	"rolebindings" \
-	"serviceaccounts" \
-	"routernodeconfigurationstatuses" \
+readonly CORE_RESOURCES=(
+  "daemonsets"
+  "deployments"
+  "pods"
+  "services"
+  "configmaps"
+  "roles"
+  "rolebindings"
+  "serviceaccounts"
+  "routernodeconfigurationstatuses"
 )
 # openperouter config resources to collect
-readonly CONFIG_RESOURCES=(\
-	"underlays" \
-	"l2vnis" \
-	"l3vnis" \
-	"l3passthroughs" \
-	"l3vpns" \
-	"frrconfigurations" \
-	"rawfrrconfigs" \
+readonly CONFIG_RESOURCES=(
+  "underlays"
+  "l2vnis"
+  "l3vnis"
+  "l3passthroughs"
+  "l3vpns"
+  "frrconfigurations"
+  "rawfrrconfigs"
 )
 
 function dump_node_manifests() {
-	local -r ctl="$1"
-	local -r base_dir="$2"
-	local -r logfile="${base_dir}/nodes.yaml"
+  local -r ctl="$1"
+  local -r base_dir="$2"
+  local -r logfile="${base_dir}/nodes.yaml"
 
-	$ctl get nodes -o yaml > "$logfile"
-	echo "Dumped node manifests to [$logfile]"
+  $ctl get nodes -o yaml >"$logfile"
+  echo "Dumped node manifests to [$logfile]"
 }
 
 function dump_overview() {
-	local -r ctl="$1"
-	local -r dir="$2"
+  local -r ctl="$1"
+  local -r dir="$2"
 
-	mkdir -p "$dir"
+  mkdir -p "$dir"
 
-	local -r logfile="${dir}/all.log"
-	local -r all=("${CORE_RESOURCES[@]}" "${CONFIG_RESOURCES[@]}")
-	{
-		for r in "${all[@]}"; do
-			echo "# $r"
-			$ctl get "$r" -o wide
-			echo "" 
-		done
-	} > "$logfile"
+  local -r logfile="${dir}/all.log"
+  local -r all=("${CORE_RESOURCES[@]}" "${CONFIG_RESOURCES[@]}")
+  {
+    for r in "${all[@]}"; do
+      echo "# $r"
+      $ctl get "$r" -o wide
+      echo ""
+    done
+  } >"$logfile"
 
-	echo "Dumped namespace resources overview to [$logfile]"
+  echo "Dumped namespace resources overview to [$logfile]"
 }
 
 function dump_core_resources_from_ns() {
-	local -r ctl="$1"
-	local -r namespace="$2"
-	local -r base_dir="$3"
+  local -r ctl="$1"
+  local -r namespace="$2"
+  local -r base_dir="$3"
 
-	local -r ns_dir="${base_dir}/${namespace}"	
-	mkdir -p "$ns_dir"
+  local -r ns_dir="${base_dir}/${namespace}"
+  mkdir -p "$ns_dir"
 
-	local logfile="${ns_dir}/namespace.yaml"
-	$ctl get namespace "$namespace" -o yaml > "$logfile"
-	echo "Dumped namespace [$namespace] manifest to [$logfile]"
-	
-	logfile="${ns_dir}/events.yaml"
-	$ctl get events -n "$namespace" -o yaml > "$logfile"
-	echo "Dumped events to [$logfile]"
-		
-	for r in "${CORE_RESOURCES[@]}"; do
-		dump_resource "${ctl}" "${namespace}" "${r}" "${ns_dir}"
-	done
+  local logfile="${ns_dir}/namespace.yaml"
+  $ctl get namespace "$namespace" -o yaml >"$logfile"
+  echo "Dumped namespace [$namespace] manifest to [$logfile]"
+
+  logfile="${ns_dir}/events.yaml"
+  $ctl get events -n "$namespace" -o yaml >"$logfile"
+  echo "Dumped events to [$logfile]"
+
+  for r in "${CORE_RESOURCES[@]}"; do
+    dump_resource "${ctl}" "${namespace}" "${r}" "${ns_dir}"
+  done
 }
 
 function dump_config_resources_from_all_ns() {
-	local -r ctl="$1"
-	local -r base_dir="$2"
+  local -r ctl="$1"
+  local -r base_dir="$2"
 
-	local namespaces
-	for r in "${CONFIG_RESOURCES[@]}"; do
-		namespaces="$($ctl get --all-namespaces "$r" -o jsonpath='{.items[*].metadata.namespace}')"
-		if [[ -z $namespaces ]]; then
-			continue
-		fi
-		for namespace in $namespaces; do
-			dump_resource "${ctl}" "${namespace}" "${r}" "${base_dir}/${namespace}"
-		done
-	done
+  local namespaces
+  for r in "${CONFIG_RESOURCES[@]}"; do
+    namespaces="$($ctl get --all-namespaces "$r" -o jsonpath='{.items[*].metadata.namespace}')"
+    if [[ -z $namespaces ]]; then
+      continue
+    fi
+    for namespace in $namespaces; do
+      dump_resource "${ctl}" "${namespace}" "${r}" "${base_dir}/${namespace}"
+    done
+  done
 }
 
 function dump_resource() {
-	local -r ctl="$1"
-	local -r ns="$2"
-	local -r type="$3"
-	local -r base_dir="$4"
+  local -r ctl="$1"
+  local -r ns="$2"
+  local -r type="$3"
+  local -r base_dir="$4"
 
-	local -r objs="$($ctl get -n "$ns" "$type" -o jsonpath='{.items[*].metadata.name}')"
-	if [[ -z $objs ]]; then
-		return
-	fi
+  local -r objs="$($ctl get -n "$ns" "$type" -o jsonpath='{.items[*].metadata.name}')"
+  if [[ -z $objs ]]; then
+    return
+  fi
 
-	local -r dir="${base_dir}/${type}"
-	mkdir -p "$dir"
+  local -r dir="${base_dir}/${type}"
+  mkdir -p "$dir"
 
-	local logfile
-	for obj in $objs; do
-		logfile="${dir}/${obj}.yaml"
-		$ctl get -n "$ns" "$type" "$obj" -o yaml > "$logfile" 
-		echo "Dumped resource manifest [$type][$ns/$obj] [$logfile]"
-	done
+  local logfile
+  for obj in $objs; do
+    logfile="${dir}/${obj}.yaml"
+    $ctl get -n "$ns" "$type" "$obj" -o yaml >"$logfile"
+    echo "Dumped resource manifest [$type][$ns/$obj] [$logfile]"
+  done
 }
 
 function dump_pod_logs() {
-	local -r ctl="$1"
-	local -r dir="$2"
-	local -r opts="$3"
+  local -r ctl="$1"
+  local -r dir="$2"
+  local -r opts="$3"
 
-	mkdir -p "$dir"
+  mkdir -p "$dir"
 
-	local -r pods="$($ctl get pods -o jsonpath='{.items[*].metadata.name}')"
-	local logfile ctl_logs
-	for p in $pods; do
-		local containers=()
-		containers=("$($ctl get pods "$p" -o jsonpath='{.spec.containers[*].name}')")
-		containers+=("$($ctl get pods "$p" -o jsonpath='{.spec.initContainers[*].name}')")
-		for c in ${containers[@]}; do
-			logfile="${dir}/${p}_${c}.log"
-			ctl_logs="$ctl logs $p -c $c $opts"
-			$ctl_logs > "$logfile"
-			echo "Dumped logs for [$p/$c] to [$logfile]"
+  local -r pods="$($ctl get pods -o jsonpath='{.items[*].metadata.name}')"
+  local logfile ctl_logs
+  for p in $pods; do
+    local containers=()
+    containers=("$($ctl get pods "$p" -o jsonpath='{.spec.containers[*].name}')")
+    containers+=("$($ctl get pods "$p" -o jsonpath='{.spec.initContainers[*].name}')")
+    for c in "${containers[@]}"; do
+      logfile="${dir}/${p}_${c}.log"
+      ctl_logs="$ctl logs $p -c $c $opts"
+      $ctl_logs >"$logfile"
+      echo "Dumped logs for [$p/$c] to [$logfile]"
 
-			if $ctl_logs --previous &> /dev/null; then
-				logfile="${dir}/${p}_${c}_previous.log"
-				$ctl_logs --previous > "$logfile"
-				echo "Dumped previous logs for [$p/$c] to [$logfile]"
-			fi
-		done
-	done
+      if $ctl_logs --previous &>/dev/null; then
+        logfile="${dir}/${p}_${c}_previous.log"
+        $ctl_logs --previous >"$logfile"
+        echo "Dumped previous logs for [$p/$c] to [$logfile]"
+      fi
+    done
+  done
 }
 
 function dump_node_info() {
-	local -r ctl="$1"
-	local -r base_dir="$2"
+  local -r ctl="$1"
+  local -r base_dir="$2"
 
-	local -r router_pods="$($ctl get pods -l "$ROUTER_LABEL" -o jsonpath='{.items[*].metadata.name}')"
-	local node_name logfile
-	for p in $router_pods; do
-		node_name="$($ctl get pods "$p" -o jsonpath='{.spec.nodeName}')"
-		node_dir="${base_dir}/${node_name}"
-				
-		mkdir -p "$node_dir"
-		
-		logfile="${node_dir}/root_netns_info.log"
-		$ctl exec -i "$p" -c "$HOST_NET_CONTAINER" -- bash <<< "$(cat "$NET_INFO_SCRIPT")" &> "$logfile"
-		echo "Dumped root netns info of node [$node_name] pod [$p/$HOST_NET_CONTAINER] to [$logfile]"
+  local -r router_pods="$($ctl get pods -l "$ROUTER_LABEL" -o jsonpath='{.items[*].metadata.name}')"
+  local node_name logfile
+  for p in $router_pods; do
+    node_name="$($ctl get pods "$p" -o jsonpath='{.spec.nodeName}')"
+    node_dir="${base_dir}/${node_name}"
 
-		logfile="${node_dir}/router_netns_info.log"
-		$ctl exec -i "$p" -c "$ROUTER_INFRA_CONTAINER" -- bash <<< "NETNS=$NETNS $(cat "$NET_INFO_SCRIPT")" &> "$logfile"
-		echo "Dumped router netns info of node [$node_name] pod [$p/$ROUTER_INFRA_CONTAINER] to [$logfile]"
+    mkdir -p "$node_dir"
 
-		logfile="${node_dir}/router_info.log"
-		$ctl exec -i "$p" -c "$ROUTER_INFRA_CONTAINER" -- \
-			env NETNS="$NETNS" bash <<< "$(cat "$ROUTER_INFO_SCRIPT")" &> "$logfile"
-		echo "Dumped router info of node [$node_name] pod [$p/$ROUTER_INFRA_CONTAINER] to [$logfile]"
+    logfile="${node_dir}/root_netns_info.log"
+    $ctl exec -i "$p" -c "$HOST_NET_CONTAINER" -- bash <<<"$(cat "$NET_INFO_SCRIPT")" &>"$logfile"
+    echo "Dumped root netns info of node [$node_name] pod [$p/$HOST_NET_CONTAINER] to [$logfile]"
 
-		dump_device_state "$ctl" "$p" "$node_name" "${node_dir}/device_state"
-	done
+    logfile="${node_dir}/router_netns_info.log"
+    $ctl exec -i "$p" -c "$ROUTER_INFRA_CONTAINER" -- bash <<<"NETNS=$NETNS $(cat "$NET_INFO_SCRIPT")" &>"$logfile"
+    echo "Dumped router netns info of node [$node_name] pod [$p/$ROUTER_INFRA_CONTAINER] to [$logfile]"
+
+    logfile="${node_dir}/router_info.log"
+    $ctl exec -i "$p" -c "$ROUTER_INFRA_CONTAINER" -- \
+      env NETNS="$NETNS" bash <<<"$(cat "$ROUTER_INFO_SCRIPT")" &>"$logfile"
+    echo "Dumped router info of node [$node_name] pod [$p/$ROUTER_INFRA_CONTAINER] to [$logfile]"
+
+    dump_device_state "$ctl" "$p" "$node_name" "${node_dir}/device_state"
+  done
 }
 
 function dump_device_state() {
-	local -r ctl="$1"
-	local -r pod="$2"
-	local -r node_name="$3"
-	local -r dir="$4"
+  local -r ctl="$1"
+  local -r pod="$2"
+  local -r node_name="$3"
+  local -r dir="$4"
 
-	# Only present with the grout datapath, which keeps the original state
-	# of the devices handed to grout to restore them on teardown.
-	local -r files="$($ctl exec "$pod" -c "$ROUTER_INFRA_CONTAINER" -- \
-		find "$DEVICE_STATE_DIR" -maxdepth 1 -type f -name '*.json' 2> /dev/null)"
-	if [[ -z $files ]]; then
-		return
-	fi
+  # Only present with the grout datapath, which keeps the original state
+  # of the devices handed to grout to restore them on teardown.
+  local -r files="$($ctl exec "$pod" -c "$ROUTER_INFRA_CONTAINER" -- \
+    find "$DEVICE_STATE_DIR" -maxdepth 1 -type f -name '*.json' 2>/dev/null)"
+  if [[ -z $files ]]; then
+    return
+  fi
 
-	mkdir -p "$dir"
+  mkdir -p "$dir"
 
-	local logfile
-	for f in $files; do
-		logfile="${dir}/$(basename "$f")"
-		$ctl exec "$pod" -c "$ROUTER_INFRA_CONTAINER" -- cat "$f" > "$logfile"
-		echo "Dumped device state [$f] of node [$node_name] pod [$pod/$ROUTER_INFRA_CONTAINER] to [$logfile]"
-	done
+  local logfile
+  for f in $files; do
+    logfile="${dir}/$(basename "$f")"
+    $ctl exec "$pod" -c "$ROUTER_INFRA_CONTAINER" -- cat "$f" >"$logfile"
+    echo "Dumped device state [$f] of node [$node_name] pod [$pod/$ROUTER_INFRA_CONTAINER] to [$logfile]"
+  done
 }
 
 function dump_namespace() {
-	local -r ctl_bin="$1"
-	local -r namespace="$2"
-	local -r base_dir="$3"
-	local -r log_opts="$4"
-	local -r ctl="${ctl_bin} -n ${namespace}"
-	local -r namespace_dir="${base_dir}/${namespace}"
+  local -r ctl_bin="$1"
+  local -r namespace="$2"
+  local -r base_dir="$3"
+  local -r log_opts="$4"
+  local -r ctl="${ctl_bin} -n ${namespace}"
+  local -r namespace_dir="${base_dir}/${namespace}"
 
-	dump_overview "$ctl" "${namespace_dir}/overview"
-	dump_core_resources_from_ns "$ctl_bin" "$namespace" "$base_dir"
-	dump_pod_logs "$ctl" "${namespace_dir}/pod_logs" "$log_opts"
+  dump_overview "$ctl" "${namespace_dir}/overview"
+  dump_core_resources_from_ns "$ctl_bin" "$namespace" "$base_dir"
+  dump_pod_logs "$ctl" "${namespace_dir}/pod_logs" "$log_opts"
 }
 
 function help() {
-    cat <<EOF
+  cat <<EOF
 Inspect OpenPERouter deployment and export related resources and logs.
 
 Usage: inspect [options]=<value>
@@ -251,26 +251,33 @@ CTL_BIN="kubectl"
 SINCE_DURATION=""
 
 while [[ $# -gt 0 ]]; do
-    case "$1" in
-		--namespace=*)             NAMESPACE="${1#*=}" ;;
-		--additional-namespace=*)  ADDITIONAL_NAMESPACES+=("${1#*=}") ;;
-		--dest-dir=*)              ARTIFACTS_DIR="${1#*=}" ;;
-		--k8s-client=*)            CTL_BIN="${1#*=}" ;;
-		--since=*)                 SINCE_DURATION="${1#*=}" ;;
-		-h | --help)               help; exit 0 ;;
-		*) echo "Unknown option: $1"; help; exit 1 ;;
-	esac
-	shift
+  case "$1" in
+    --namespace=*) NAMESPACE="${1#*=}" ;;
+    --additional-namespace=*) ADDITIONAL_NAMESPACES+=("${1#*=}") ;;
+    --dest-dir=*) ARTIFACTS_DIR="${1#*=}" ;;
+    --k8s-client=*) CTL_BIN="${1#*=}" ;;
+    --since=*) SINCE_DURATION="${1#*=}" ;;
+    -h | --help)
+      help
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1"
+      help
+      exit 1
+      ;;
+  esac
+  shift
 done
 
-if ! command -v "${CTL_BIN}" &> /dev/null; then
-	echo "FATAL: '${CTL_BIN}' command not found" && exit 1
+if ! command -v "${CTL_BIN}" &>/dev/null; then
+  echo "FATAL: '${CTL_BIN}' command not found" && exit 1
 fi
 
 for namespace in "${NAMESPACE}" "${ADDITIONAL_NAMESPACES[@]}"; do
-	if ! "${CTL_BIN}" get ns "$namespace" &> /dev/null; then
-		echo "FATAL: '$namespace' namespace not found. Make sure KUBECONFIG is set correctly." && exit 1
-	fi
+  if ! "${CTL_BIN}" get ns "$namespace" &>/dev/null; then
+    echo "FATAL: '$namespace' namespace not found. Make sure KUBECONFIG is set correctly." && exit 1
+  fi
 done
 
 log_opts=""
@@ -279,21 +286,21 @@ if [[ -n $SINCE_DURATION ]]; then
 fi
 
 mkdir -p "${ARTIFACTS_DIR}"
-date --rfc-3339=ns > "${ARTIFACTS_DIR}/timestamp"
+date --rfc-3339=ns >"${ARTIFACTS_DIR}/timestamp"
 
 (
-	set +e
-	declare -A seen_namespaces=()
-	for namespace in "${NAMESPACE}" "${ADDITIONAL_NAMESPACES[@]}"; do
-		if [[ -n ${seen_namespaces[$namespace]+x} ]]; then
-			continue
-		fi
-		seen_namespaces[$namespace]=1
-		dump_namespace "${CTL_BIN}" "$namespace" "${ARTIFACTS_DIR}" "${log_opts}"
-	done
-	dump_config_resources_from_all_ns "${CTL_BIN}" "${ARTIFACTS_DIR}"
-	dump_node_manifests "${CTL_BIN}" "${ARTIFACTS_DIR}"
-	dump_node_info "${CTL_BIN} -n ${NAMESPACE}" "${ARTIFACTS_DIR}/node_info"
+  set +e
+  declare -A seen_namespaces=()
+  for namespace in "${NAMESPACE}" "${ADDITIONAL_NAMESPACES[@]}"; do
+    if [[ -n ${seen_namespaces[$namespace]+x} ]]; then
+      continue
+    fi
+    seen_namespaces[$namespace]=1
+    dump_namespace "${CTL_BIN}" "$namespace" "${ARTIFACTS_DIR}" "${log_opts}"
+  done
+  dump_config_resources_from_all_ns "${CTL_BIN}" "${ARTIFACTS_DIR}"
+  dump_node_manifests "${CTL_BIN}" "${ARTIFACTS_DIR}"
+  dump_node_info "${CTL_BIN} -n ${NAMESPACE}" "${ARTIFACTS_DIR}/node_info"
 ) 2>&1 | tee -a "${ARTIFACTS_DIR}/inspect.log"
 
 echo "Inspect completed. Artifacts are stored in ${ARTIFACTS_DIR}"

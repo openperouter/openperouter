@@ -9,23 +9,23 @@ declare -A captured=()
 followers=()
 
 cleanup() {
-    if ((${#followers[@]})); then
-        kill "${followers[@]}" 2>/dev/null || true
-        wait "${followers[@]}" 2>/dev/null || true
-    fi
+  if ((${#followers[@]})); then
+    kill "${followers[@]}" 2>/dev/null || true
+    wait "${followers[@]}" 2>/dev/null || true
+  fi
 }
 trap cleanup EXIT
 trap 'exit 0' TERM INT
 
 while true; do
-    nodes=$(docker ps -a --filter label=io.x-k8s.kind.cluster --format '{{.ID}} {{.Names}}')
-    while read -r id name; do
-        if [[ -z "$id" || -n "${captured[$id]:-}" ]]; then
-            continue
-        fi
-        captured[$id]=1
-        docker logs --timestamps --follow "$id" > "$log_dir/$name-boot.log" 2>&1 &
-        followers+=("$!")
-    done <<< "$nodes"
-    sleep 0.5
+  nodes=$(docker ps -a --filter label=io.x-k8s.kind.cluster --format '{{.ID}} {{.Names}}')
+  while read -r id name; do
+    if [[ -z "$id" || -n "${captured[$id]:-}" ]]; then
+      continue
+    fi
+    captured[$id]=1
+    docker logs --timestamps --follow "$id" >"$log_dir/$name-boot.log" 2>&1 &
+    followers+=("$!")
+  done <<<"$nodes"
+  sleep 0.5
 done

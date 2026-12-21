@@ -11,11 +11,11 @@ apply_manifests_with_retries() {
     attempt=1
     max_attempts=50
     until kubectl apply -f "${CURRENT_PATH}/${manifest}"; do
-      if (( attempt >= max_attempts )); then
+      if ((attempt >= max_attempts)); then
         echo "Failed to apply ${manifest} after ${max_attempts} attempts."
         exit 1
       fi
-      attempt=$((attempt+1))
+      attempt=$((attempt + 1))
       sleep 5
     done
   done
