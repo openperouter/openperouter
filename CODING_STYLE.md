@@ -27,6 +27,10 @@ val := ptr.To("hello")
 When writing new code, modifying existing code, or reviewing code, prefer the latest idiomatic constructs available in
 the project's Go version rather than relying on utility packages that duplicate standard functionality.
 
+### Bash Scripts
+
+Bash scripts must follow https://google.github.io/styleguide/shellguide.html .
+
 ### Code Readability: Line of Sight
 
 Write code that's easy to scan vertically:
