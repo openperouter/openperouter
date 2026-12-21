@@ -21,9 +21,9 @@ generate_kind_configs() {
   pushd "$(dirname "$(readlink -f "$0")")/../tools"
 
   # Generate kind-configuration-registry.yaml from template
-  KIND_CONFIG_ARGS=""
+  local kind_config_args=()
   if [[ "${CALICO_MODE:-false}" == "true" ]]; then
-    KIND_CONFIG_ARGS=" -disable-default-cni"
+    kind_config_args+=("-disable-default-cni")
     echo "Disabling default CNI in kind configuration files (CALICO_MODE)"
   fi
 
@@ -50,7 +50,7 @@ generate_kind_configs() {
     fi
     go run generate_kind_config/generate_kind_config.go \
       --template generate_kind_config/kind_template/kind-configuration-registry.yaml.template \
-      "$KIND_CONFIG_ARGS" -cluster-name "${cluster_name}" -workers "${KIND_WORKERS}" -output "../${KIND_CONFIG_NAME}"
+      "${kind_config_args[@]}" -cluster-name "${cluster_name}" -workers "${KIND_WORKERS}" -output "../${KIND_CONFIG_NAME}"
 
     echo "Generated configuration file content:"
     cat "../${KIND_CONFIG_NAME}"
