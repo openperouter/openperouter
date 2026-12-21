@@ -41,9 +41,13 @@ import (
 	"github.com/openperouter/openperouter/internal/logging"
 	"github.com/openperouter/openperouter/internal/tlsconfig"
 	"github.com/openperouter/openperouter/internal/webhooks"
+	operatorapi "github.com/openperouter/openperouter/operator/api/v1alpha1"
 )
 
-const datapathGrout = "grout"
+const (
+	datapathGrout        = "grout"
+	datapathFromOperator = "from-operator"
+)
 
 var (
 	scheme   = runtime.NewScheme()
@@ -53,10 +57,12 @@ var (
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
+	utilruntime.Must(operatorapi.AddToScheme(scheme))
 }
 
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=network.openperouter.io,resources=l2trunks;l2vnis;l3passthroughs;l3vnis;l3vpns;rawfrrconfigs;underlays,verbs=get;list;watch
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=openperouters,resourceNames=openperouter,verbs=get
 
 func main() {
 	args := struct {
@@ -82,7 +88,7 @@ func main() {
 	flag.StringVar(&args.certDir, "cert-dir", "/tmp/k8s-webhook-server/serving-certs",
 		"The directory where certs are stored")
 	flag.IntVar(&args.webhookPort, "webhook-port", 9443, "the port of the webhook service")
-	flag.StringVar(&args.datapath, "datapath", "kernel", "The datapath to use (kernel or grout)")
+	flag.StringVar(&args.datapath, "datapath", "kernel", "The datapath to use (kernel, grout, or from-operator)")
 
 	flag.Parse()
 
@@ -132,9 +138,17 @@ func main() {
 		os.Exit(1)
 	}
 
-	var datapathConfigValidator conversion.DatapathConfigValidator = &conversion.KernelDatapathConfigValidator{}
-	if args.datapath == datapathGrout {
+	var datapathConfigValidator conversion.DatapathConfigValidator
+	switch args.datapath {
+	case datapathGrout:
 		datapathConfigValidator = &conversion.GroutDatapathConfigValidator{}
+	case datapathFromOperator:
+		datapathConfigValidator = &conversion.FromOperatorDatapathConfigValidator{
+			Reader:            mgr.GetAPIReader(),
+			OperatorNamespace: operatorNamespace,
+		}
+	default:
+		datapathConfigValidator = &conversion.KernelDatapathConfigValidator{}
 	}
 
 	if err := setupWebhooks(mgr, logger, datapathConfigValidator, operatorNamespace); err != nil {

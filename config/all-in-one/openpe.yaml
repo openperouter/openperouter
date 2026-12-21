@@ -2539,6 +2539,14 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - network.openperouter.io
+  resourceNames:
+  - openperouter
+  resources:
+  - openperouters
+  verbs:
+  - get
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
