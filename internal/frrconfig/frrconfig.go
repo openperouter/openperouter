@@ -40,6 +40,9 @@ func update(
 	if err := clearStaleBFD(path, vtyshRunner); err != nil {
 		return err
 	}
+	if err := clearStaleBGPSrv6(path, vtyshRunner); err != nil {
+		return err
+	}
 	if err := reloadAction(path, test); err != nil {
 		return err
 	}
@@ -229,6 +232,50 @@ func clearStaleBFD(desiredConfigPath string, vtyshRunner func(...string) (string
 	return nil
 }
 
+// clearStaleBGPSrv6 works around an frr-reload.py bug hit when the BGP-level
+// `segment-routing srv6` stanza is removed: the reloader deletes the stanza
+// with `no segment-routing srv6`, which flips the srv6-only setting off its
+// default and leaves an empty `segment-routing srv6` stanza in the running
+// config forever (openperouter issue #1033). Removing the stanza through
+// vtysh before the reload, restoring the srv6-only default, keeps it out of
+// the reloader's diff, so the reload succeeds without the leftover stanza.
+func clearStaleBGPSrv6(desiredConfigPath string, vtyshRunner func(...string) (string, error)) error {
+	running, err := vtyshRunner("show running-config")
+	if err != nil {
+		return fmt.Errorf("failed to read running config: %w", err)
+	}
+
+	runningStanzas := bgpSrv6Stanzas(running)
+	// Nothing to do if the running config holds no BGP SRv6 stanza.
+	if len(runningStanzas) == 0 {
+		return nil
+	}
+
+	desired, err := os.ReadFile(desiredConfigPath)
+	if err != nil {
+		return fmt.Errorf("failed to read desired config %s: %w", desiredConfigPath, err)
+	}
+	desiredStanzas := bgpSrv6Stanzas(string(desired))
+
+	stanzasToRemove := map[string]struct{}{}
+	for runningStanza := range runningStanzas {
+		if _, found := desiredStanzas[runningStanza]; !found {
+			stanzasToRemove[runningStanza] = struct{}{}
+		}
+	}
+
+	if len(stanzasToRemove) == 0 {
+		return nil
+	}
+
+	commands := bgpSrv6TeardownCommands(stanzasToRemove)
+	slog.Info("clearing stale BGP SRv6 state before reload", "commands", commands)
+	if _, err := vtyshRunner(commands...); err != nil {
+		return fmt.Errorf("failed to clear stale BGP SRv6 state: %w", err)
+	}
+	return nil
+}
+
 func isisPassiveInterfaces(config string) map[string]struct{} {
 	passiveInterfaces := map[string]struct{}{}
 	currentInterface := ""
@@ -288,4 +335,49 @@ func hasBFDStanza(config string) bool {
 		}
 	}
 	return false
+}
+
+// bgpSrv6Stanzas returns the `router bgp` stanzas that hold a nested
+// `segment-routing srv6` stanza, keyed by the `router bgp` line.
+func bgpSrv6Stanzas(config string) map[string]struct{} {
+	stanzas := map[string]struct{}{}
+	routerBGP := ""
+	for line := range strings.SplitSeq(config, "\n") {
+		if line == "" {
+			continue
+		}
+		// Top-level stanzas start in the first column in both the rendered
+		// and the running config; indented lines belong to the current stanza.
+		if line[0] != ' ' && line[0] != '\t' {
+			routerBGP = ""
+			if strings.HasPrefix(strings.TrimSpace(line), "router bgp ") {
+				routerBGP = strings.TrimSpace(line)
+			}
+			continue
+		}
+		if trimmed := strings.TrimSpace(line); trimmed == "segment-routing srv6" && routerBGP != "" {
+			stanzas[routerBGP] = struct{}{}
+		}
+	}
+	return stanzas
+}
+
+func bgpSrv6TeardownCommands(stanzas map[string]struct{}) []string {
+	commands := make([]string, 0, 2+6*len(stanzas))
+	commands = append(commands, "configure terminal")
+	for router := range stanzas {
+		commands = append(commands,
+			router,
+			// `no segment-routing srv6` removes the stanza's children but
+			// also flips srv6-only off its default, so re-enter the stanza
+			// and restore srv6-only to drop it from the running config.
+			"no segment-routing srv6",
+			"segment-routing srv6",
+			"srv6-only",
+			"exit",
+			"exit",
+		)
+	}
+	commands = append(commands, "end")
+	return commands
 }
