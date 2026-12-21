@@ -25,8 +25,9 @@ const (
 )
 
 var (
-	frrContainer testcontainers.Container
-	frrDir       string
+	frrContainer   testcontainers.Container
+	frrDir         string
+	StartedDaemons = []string{"mgmtd", "zebra", "bgpd", "isisd", "staticd", "bfdd", "watchfrr"}
 )
 
 // TestWithDockerM wraps an entire testing.M into the docker test logic (set up the docker test

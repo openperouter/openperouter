@@ -1343,6 +1343,18 @@ func TestUpdate(t *testing.T) {
 		}
 	}
 
+	// settleFn is needed to work around known bgpd crashes, such as null pointer exceptions.
+	// For example, test TestUpdate/add_and_then_remove_ISISAdvertisePassiveOnly triggers this condition with FRR 10.7.1.
+	// Sleep for 1 second before initial check of daemons should be enough to give FRR time to reload and trigger crashes.
+	settleFn := func(t *testing.T) {
+		if err := wait.PollUntilContextTimeout(context.TODO(), time.Second, 120*time.Second, false,
+			func(ctx context.Context) (bool, error) {
+				return checkDaemonsRunning(t), nil
+			}); err != nil {
+			t.Fatalf("check daemons running failed, err: %q", err)
+		}
+	}
+
 	dockertest.TestWithDockerT(t, func(t *testing.T) {
 		for _, tc := range tcs {
 			// stateBeforeTransition holds the running config the first reload of
@@ -1354,13 +1366,16 @@ func TestUpdate(t *testing.T) {
 			t.Run(fmt.Sprintf("add and then remove %s", tc.name), func(t *testing.T) {
 				t.Log("adding before configuration (baseline)")
 				reloadFn(t, tc.before)
+				settleFn(t)
 				stateBeforeTransition = showRunningConfig(t)
 
 				t.Log("transitioning to after configuration")
 				reloadFn(t, tc.after)
+				settleFn(t)
 
 				t.Log("transitioning back to before (baseline) configuration")
 				reloadFn(t, tc.before)
+				settleFn(t)
 				stateAfterTransition := showRunningConfig(t)
 
 				t.Log("comparing baseline configuration with configuration after transition")
@@ -1489,6 +1504,30 @@ func showRunningConfig(t *testing.T) string {
 		t.Fatalf("failed to read the running config: %s", err)
 	}
 	return running
+}
+
+// showDaemons returns the list of running daemons.
+func showDaemons(t *testing.T) string {
+	running, err := dockertest.RunVtysh("show daemons")
+	if err != nil {
+		t.Fatalf("failed to read the running config: %s", err)
+	}
+	return running
+}
+
+// checkDaemonsRunning returns true if all daemons from dockertest.StartedDaemons are running.
+func checkDaemonsRunning(t *testing.T) bool {
+	t.Log("checking if all FRR daemons are running")
+	allDaemonsRunning := true
+	daemons := showDaemons(t)
+	for _, expectedDaemon := range dockertest.StartedDaemons {
+		if !strings.Contains(daemons, expectedDaemon) {
+			t.Logf("WARNING: could not find expected daemon %q in list of running daemons, indicative of daemon crash",
+				expectedDaemon)
+			allDaemonsRunning = false
+		}
+	}
+	return allDaemonsRunning
 }
 
 // helper function that redirects the execution to a mock process implemented by
