@@ -175,3 +175,22 @@ func TestVnisToReclaim(t *testing.T) {
 		})
 	}
 }
+func TestTrunkBridgeIndices(t *testing.T) {
+	id := TrunkID("tenant-a", "workloads")
+	trunkBridge := &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Index: 300, Name: "br-t-" + id}}
+	switchingBridge := &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Index: 301, Name: "br-vl-100"}}
+	shortID := &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Index: 302, Name: "br-t-abc"}}
+
+	// The pre-setup listing taken before trunk setup does not contain the
+	// trunk bridge, so trunk-parented endpoints cannot be recognized as such;
+	// the namespace-side cleanup must therefore re-list instead of trusting
+	// this snapshot.
+	stale := []netlink.Link{switchingBridge}
+	require.Nil(t, trunkBridgeIndices(stale))
+
+	// The post-setup listing contains the trunk bridge.
+	fresh := []netlink.Link{switchingBridge, trunkBridge, shortID}
+	indices := trunkBridgeIndices(fresh)
+	require.Contains(t, indices, 300)
+	require.Len(t, indices, 1)
+}

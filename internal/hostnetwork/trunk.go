@@ -344,6 +344,16 @@ func trunkIDFromName(name, prefix string) (string, error) {
 	return id, nil
 }
 
+// isTrunkDeviceName reports whether name uses a trunk device prefix and the
+// fixed identifier width, without allocating the errors the parsers return.
+// The cleanup passes test every link of the node, so this stays allocation-free.
+func isTrunkDeviceName(name, prefix string) bool {
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	return len(name)-len(prefix) == trunkIDLength
+}
+
 // trunkPortSnapshot caches one trunk's VLAN membership, tunnel mappings and
 // VNI filter entries across the several SetupL2TrunkVNI calls needed to bring
 // up every L2VNI on the trunk, so a trunk with many tags reads each device's

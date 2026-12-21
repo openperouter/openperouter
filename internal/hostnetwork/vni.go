@@ -505,9 +505,14 @@ func removeNonConfiguredVNIs(ns netns.NsHandle, ovsClient *OVSClient, params []V
 	return RemoveNonConfiguredVNIsFromLinks(ovsClient, ns, params, hostLinks, namespaceLinks)
 }
 
-// RemoveNonConfiguredVNIsFromLinks removes the leftovers using link listings
-// the caller already took, so one reconcile lists each namespace once instead
-// of once per cleanup pass.
+// RemoveNonConfiguredVNIsFromLinks removes the leftovers using the host link
+// listing the caller already took, so one reconcile lists the host once
+// instead of once per cleanup pass. The namespace-side cleanup re-lists the
+// router namespace instead: setup runs before cleanup within a reconcile and
+// may have re-parented devices (e.g. a standalone br-pe-<vni> endpoint onto a
+// freshly created trunk bridge), so the pre-setup listing can no longer tell
+// trunk-owned endpoints apart and would delete the ones setup just attached.
+// On re-list failure the pre-setup listing is used as a fallback.
 func RemoveNonConfiguredVNIsFromLinks(
 	ovsClient *OVSClient,
 	ns netns.NsHandle,
@@ -518,8 +523,14 @@ func RemoveNonConfiguredVNIsFromLinks(
 
 	errs := removeHostSideVNIs(vnis, ovsClient, hostLinks)
 
+	namespaceLinks, err := LinksInNamespace(ns)
+	if err != nil {
+		slog.Warn("failed to re-list router namespace links; falling back to the pre-setup listing", "error", err)
+		namespaceLinks = routerLinks
+	}
+
 	if err := netnamespace.In(ns, func() error {
-		nsErrors := removeNamespaceSideVNIs(vnis, routerLinks)
+		nsErrors := removeNamespaceSideVNIs(vnis, namespaceLinks)
 		return errors.Join(nsErrors...)
 	}); err != nil {
 		errs = append(errs, err)
@@ -569,74 +580,108 @@ func joinRouterAndHostErrors(routerErr error, hostErrs []error) error {
 }
 
 func removeNamespaceSideVNIs(vnis map[int32]bool, links []netlink.Link) []error {
-	var failedDeletes []error
+	trunkBridges := trunkBridgeIndices(links)
 
-	// br-pe-<vni> endpoints parented on a trunk bridge belong to the trunk's
-	// garbage collection: a trunk-attached L2VNI has no standalone devices, so
-	// its VNI is (correctly) absent from the standalone keep-set.
-	trunkBridges := make(map[int]struct{})
+	// Classify every link once, then delete by category so upper devices go
+	// before their parents: a previous partial deletion may already have removed
+	// some children from this snapshot.
+	var vlanLinks, vxlanLinks, bridgeLinks []netlink.Link
 	for _, link := range links {
-		if _, err := trunkIDFromBridgeName(link.Attrs().Name); err == nil {
-			trunkBridges[link.Attrs().Index] = struct{}{}
-		}
-	}
-	standaloneLinks := make([]netlink.Link, 0, len(links))
-	for _, link := range links {
-		if link.Type() == "vlan" {
+		switch link.Type() {
+		case "vlan":
+			// br-pe-<vni> endpoints parented on a trunk bridge belong to the
+			// trunk's garbage collection, not this one.
 			if _, onTrunk := trunkBridges[link.Attrs().ParentIndex]; onTrunk {
 				continue
 			}
+			vlanLinks = append(vlanLinks, link)
+		case netlinkTypeFor(VXLanLinkType):
+			vxlanLinks = append(vxlanLinks, link)
+		case netlinkTypeFor(BridgeLinkType):
+			bridgeLinks = append(bridgeLinks, link)
 		}
-		standaloneLinks = append(standaloneLinks, link)
 	}
 
-	// Delete upper devices before their parents: a previous partial deletion may
-	// already have removed some children from this snapshot.
+	var failedDeletes []error
 	for _, owned := range []struct {
 		kind  string
+		links []netlink.Link
 		parse func(string) (int32, error)
 	}{
 		// br-pe-<vni> VLAN endpoints.
-		{"vlan", vniFromBridgeName},
+		{"vlan", vlanLinks, vniFromBridgeName},
 		// vni<vni> external VXLAN devices.
-		{VXLanLinkType, vniFromVXLanName},
+		{VXLanLinkType, vxlanLinks, vniFromVXLanName},
 		// br-vl-<vni> switching bridges.
-		{BridgeLinkType, vniFromSwitchingBridgeName},
+		{BridgeLinkType, bridgeLinks, vniFromSwitchingBridgeName},
 	} {
-		if err := deleteLinksForType(owned.kind, vnis, standaloneLinks, owned.parse); err != nil {
+		if err := deleteLinksNotInKeepSet(owned.links, vnis, owned.parse, owned.kind); err != nil {
 			failedDeletes = append(failedDeletes, fmt.Errorf("remove %s links: %w", owned.kind, err))
 		}
 	}
 	return failedDeletes
 }
 
-// deleteLinks deletes all the links of the given type that do not correspond to
-// any VNI.
-func deleteLinksForType(linkType string, vnis map[int32]bool, links []netlink.Link, vniFromName func(string) (int32, error)) error {
-	deleteErrors := []error{}
-	for _, l := range links {
-		if l.Type() != netlinkTypeFor(linkType) {
+func trunkBridgeIndices(links []netlink.Link) map[int]struct{} {
+	var trunkBridges map[int]struct{}
+	for _, link := range links {
+		if !isTrunkDeviceName(link.Attrs().Name, trunkBridgePrefix) {
 			continue
 		}
+		if trunkBridges == nil {
+			trunkBridges = make(map[int]struct{})
+		}
+		trunkBridges[link.Attrs().Index] = struct{}{}
+	}
+	return trunkBridges
+}
+
+// deleteLinksNotInKeepSet deletes the links whose parsed VNI is not configured,
+// skipping links that do not belong to the router.
+func deleteLinksNotInKeepSet(
+	links []netlink.Link,
+	vnis map[int32]bool,
+	vniFromName func(string) (int32, error),
+	kind string,
+) error {
+	var deleteErrors []error
+	for _, l := range links {
 		vni, err := vniFromName(l.Attrs().Name)
 		if errors.As(err, &NotRouterInterfaceError{}) {
-			// not a router interface, skip
 			continue
 		}
 		if err != nil {
-			deleteErrors = append(deleteErrors, fmt.Errorf("remove non configured vnis: failed to get vni for %s %w", linkType, err))
+			deleteErrors = append(deleteErrors, fmt.Errorf(
+				"remove non configured vnis: failed to get vni for %s %w", kind, err))
 			continue
 		}
 		if _, ok := vnis[vni]; ok {
 			continue
 		}
 		if err := netlink.LinkDel(l); err != nil {
-			deleteErrors = append(deleteErrors, fmt.Errorf("remove non configured vnis: failed to delete %s %s %w", linkType, l.Attrs().Name, err))
+			deleteErrors = append(deleteErrors, fmt.Errorf(
+				"remove non configured vnis: failed to delete %s %s %w", kind, l.Attrs().Name, err))
 			continue
 		}
 	}
-
 	return errors.Join(deleteErrors...)
+}
+
+// deleteLinksForType deletes all the links of the given type that do not
+// correspond to any VNI.
+func deleteLinksForType(
+	linkType string,
+	vnis map[int32]bool,
+	links []netlink.Link,
+	vniFromName func(string) (int32, error),
+) error {
+	ofType := make([]netlink.Link, 0, len(links))
+	for _, l := range links {
+		if l.Type() == netlinkTypeFor(linkType) {
+			ofType = append(ofType, l)
+		}
+	}
+	return deleteLinksNotInKeepSet(ofType, vnis, vniFromName, linkType)
 }
 
 // netlinkTypeFor maps API link type names to netlink link type names.
