@@ -270,6 +270,7 @@ _Appears in:_
 
 
 _Appears in:_
+- [L2TrunkSpec](#l2trunkspec)
 - [L2VNISpec](#l2vnispec)
 
 | Field | Description | Default | Validation |
@@ -485,13 +486,14 @@ _Underlying type:_ _string_
 L2TrunkType selects the kind of port that carries the trunk's tagged traffic.
 
 _Validation:_
-- Enum: [SRIOV]
+- Enum: [Host SRIOV]
 
 _Appears in:_
 - [L2TrunkSpec](#l2trunkspec)
 
 | Field | Description |
 | --- | --- |
+| `Host` | L2TrunkTypeHost carries the trunk through a host-side interface,<br />optionally attached to the bridge selected by hostMaster.<br /> |
 | `SRIOV` | L2TrunkTypeSRIOV carries the trunk through an SR-IOV VF bound to grout.<br /> |
 
 
