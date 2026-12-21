@@ -22,6 +22,7 @@ package hostnetwork
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -190,6 +191,27 @@ func (s *kernelSnapshot) ensurePortVlans(link netlink.Link, desired []vlanMember
 	return nil
 }
 
+// applyPortVlanMembership converges one VID on link against the snapshot's
+// cached memberships and records the result, for ports that add a single
+// membership without touching the rest. The cached memberships are cloned
+// before they are edited, so a failed convergence leaves the snapshot's
+// view untouched.
+func (s *kernelSnapshot) applyPortVlanMembership(link netlink.Link, desired vlanMembership,
+	bridgeInterface bool) error {
+	updated, err := applyVlanMembership(link, desired, slices.Clone(s.vlansByIndex[link.Attrs().Index]),
+		bridgeInterface)
+	if err != nil {
+		return err
+	}
+	s.vlansByIndex[link.Attrs().Index] = updated
+	return nil
+}
+
+// setVLANs records memberships as the port's current state.
+func (s *kernelSnapshot) setVLANs(link netlink.Link, memberships []vlanMembership) {
+	s.vlansByIndex[link.Attrs().Index] = memberships
+}
+
 // ensurePortVlansWith converges one port to exactly desired against current, the
 // caller's own view of the port's memberships, and returns the updated view.
 // ensurePortVlans passes a clone of the snapshot's memberships so converging a
@@ -269,6 +291,61 @@ func deleteVlanMembership(link netlink.Link, vid uint16, current []vlanMembershi
 	return slices.DeleteFunc(current, isVID), nil
 }
 
+// portVlanMemberships returns the bridge VLAN memberships of one port. It reads
+// the kernel directly rather than the reconcile snapshot, for callers outside a
+// VNIConfigurator pass.
+func portVlanMemberships(link netlink.Link) ([]vlanMembership, error) {
+	entries, err := bridgeVlanListForLink(int32(link.Attrs().Index))
+	if err != nil {
+		return nil, fmt.Errorf("listing VLAN memberships: %w", err)
+	}
+	return vlanMembershipsForNetlink(entries), nil
+}
+
+// bridgeVlanListForLink returns the bridge VLAN entries of one device. Asking
+// for the link index keeps the kernel from walking every bridge port on the
+// node, which netlink.BridgeVlanList does: the trunk path reads several ports
+// per reconcile and every standalone VNI reads its own VXLAN.
+func bridgeVlanListForLink(index int32) ([]*nl.BridgeVlanInfo, error) {
+	req := nl.NewNetlinkRequest(unix.RTM_GETLINK, unix.NLM_F_DUMP)
+	ifInfo := nl.NewIfInfomsg(unix.AF_BRIDGE)
+	ifInfo.Index = index
+	req.AddData(ifInfo)
+	req.AddData(nl.NewRtAttr(unix.IFLA_EXT_MASK, nl.Uint32Attr(uint32(nl.RTEXT_FILTER_BRVLAN))))
+
+	messages, err := req.Execute(unix.NETLINK_ROUTE, unix.RTM_NEWLINK)
+	if err != nil && !errors.Is(err, nl.ErrDumpInterrupted) {
+		return nil, err
+	}
+
+	var entries []*nl.BridgeVlanInfo
+	for _, message := range messages {
+		msg := nl.DeserializeIfInfomsg(message)
+		if msg.Index != index {
+			continue
+		}
+		attrs, err := nl.ParseRouteAttr(message[msg.Len():])
+		if err != nil {
+			return nil, err
+		}
+		for _, attr := range attrs {
+			if attr.Attr.Type != unix.IFLA_AF_SPEC {
+				continue
+			}
+			nested, err := nl.ParseRouteAttr(attr.Value)
+			if err != nil {
+				return nil, err
+			}
+			for _, nestedAttr := range nested {
+				if nestedAttr.Attr.Type == nl.IFLA_BRIDGE_VLAN_INFO {
+					entries = append(entries, nl.DeserializeBridgeVlanInfo(nestedAttr.Value))
+				}
+			}
+		}
+	}
+	return entries, err
+}
+
 func vlanMembershipsForNetlink(entries []*nl.BridgeVlanInfo) []vlanMembership {
 	var result []vlanMembership
 	var rangeStart uint16
@@ -288,17 +365,6 @@ func vlanMembershipsForNetlink(entries []*nl.BridgeVlanInfo) []vlanMembership {
 	return result
 }
 
-// portVlanMemberships returns the bridge VLAN memberships of one port. It reads
-// the kernel directly rather than the reconcile snapshot, for callers outside a
-// VNIConfigurator pass.
-func portVlanMemberships(link netlink.Link) ([]vlanMembership, error) {
-	all, err := netlink.BridgeVlanList()
-	if err != nil {
-		return nil, fmt.Errorf("listing VLAN memberships: %w", err)
-	}
-	return vlanMembershipsForNetlink(all[int32(link.Attrs().Index)]), nil
-}
-
 // ensureVLANEndpoint creates or converges the VLAN subinterface that acts as
 // the L2VNI or L3VNI SVI. zebra only discovers a VLAN device parented on the
 // bridge as the VNI's SVI, so the endpoint must always be a VLAN device. A new
@@ -306,15 +372,11 @@ func portVlanMemberships(link netlink.Link) ([]vlanMembership, error) {
 // any other attribute zebra cares about before the endpoint is brought up.
 func ensureVLANEndpoint(snapshot *kernelSnapshot, name string, parent *netlink.Bridge, vid uint16,
 	options ...NetlinkOption) (netlink.Link, error) {
-	// Enslaving the VXLAN can lower the bridge MTU, and a VLAN device's MTU may
-	// not exceed its parent's, so the parent is re-read instead of trusting the
-	// snapshot taken before the VXLAN was enslaved.
-	currentParent, err := netlink.LinkByIndex(parent.Index)
-	if err != nil {
-		return nil, fmt.Errorf("looking up parent bridge %s for VLAN endpoint %s: %w", parent.Name, name, err)
-	}
-	parentIndex := currentParent.Attrs().Index
-	mtu := currentParent.Attrs().MTU
+	// Callers must pass a parent whose attributes reflect the current kernel
+	// state: enslaving the VXLAN can lower the bridge MTU, and a VLAN device's
+	// MTU may not exceed its parent's.
+	parentIndex := parent.Attrs().Index
+	mtu := parent.Attrs().MTU
 
 	link, found := snapshot.linksByName[name]
 	if found && !matchesVLANEndpoint(link, parentIndex, vid) {
@@ -331,7 +393,7 @@ func ensureVLANEndpoint(snapshot *kernelSnapshot, name string, parent *netlink.B
 				Name:         name,
 				ParentIndex:  parentIndex,
 				MTU:          mtu,
-				HardwareAddr: currentParent.Attrs().HardwareAddr,
+				HardwareAddr: parent.Attrs().HardwareAddr,
 			},
 			VlanId: int(vid),
 		}
@@ -552,16 +614,11 @@ func ensureVlanToVNI(snapshot *kernelSnapshot, vxlan netlink.Link, vni uint32) e
 		return err
 	}
 	vlanCurrent := slices.Clone(snapshot.VLANs(vxlan))
-
-	mappings, err := vxlanTunnelMappings(vxlan.Attrs().Index)
+	state, err := newVNIMappingState(vxlan.Attrs().Index)
 	if err != nil {
 		return err
 	}
-	filterEntries, err := vniFilterEntries(vxlan.Attrs().Index)
-	if err != nil {
-		return err
-	}
-	return applyVlanToVNI(vxlan, internalVLANID, vni, &vlanCurrent, &mappings, &filterEntries)
+	return applyVlanToVNI(vxlan, internalVLANID, vni, &vlanCurrent, state)
 }
 
 // requireVlanTunnelReady checks the preconditions a VLAN-to-VNI mapping needs
@@ -580,99 +637,29 @@ func requireVlanTunnelReady(vxlan netlink.Link) error {
 	return nil
 }
 
-// applyVlanToVNI converges vid -> vni on vxlan against vlanCurrent, mappings
-// and filterEntries, the caller's own snapshots of its VLAN membership,
-// tunnel mappings and VNI filter table, updating each snapshot in place
-// instead of re-reading it. SetupL2TrunkVNI reuses one set of snapshots
-// across every L2VNI on a shared trunk so a 20-tag trunk reads the three
-// tables once per reconcile instead of once per tag.
+// applyVlanToVNI converges vid -> vni on vxlan against vlanCurrent and state,
+// the caller's own snapshots of its VLAN membership and mapping/filter table,
+// updating each snapshot in place instead of re-reading it. SetupL2TrunkVNI
+// reuses one state across every L2VNI on a shared trunk so a 20-tag trunk reads
+// each table once per reconcile instead of once per tag.
 func applyVlanToVNI(vxlan netlink.Link, vid uint16, vni uint32,
-	vlanCurrent *[]vlanMembership, mappings *[]nl.TunnelInfo, filterEntries *[]vniFilterRange) error {
+	vlanCurrent *[]vlanMembership, state *vniMappingState) error {
 	updated, err := applyVlanMembership(vxlan, vlanMembership{VID: vid}, *vlanCurrent, false /* bridgeInterface */)
 	if err != nil {
 		return err
 	}
 	*vlanCurrent = updated
-
-	remaining := make([]nl.TunnelInfo, 0, len(*mappings))
-	mappingPresent := false
-	for _, mapping := range *mappings {
-		if mapping.Vid != vid {
-			remaining = append(remaining, mapping)
-			continue
-		}
-		if mapping.TunId == vni {
-			mappingPresent = true
-			remaining = append(remaining, mapping)
-			continue
-		}
-		if err := netlink.BridgeVlanDelTunnelInfo(vxlan, vid, mapping.TunId, false, false); err != nil {
-			return fmt.Errorf("removing stale VLAN %d tunnel mapping from %s: %w", vid, vxlan.Attrs().Name, err)
-		}
-	}
-	*mappings = remaining
-
-	if !mappingPresent {
-		if err := netlink.BridgeVlanAddTunnelInfo(vxlan, vid, vni, false, false); err != nil {
-			return fmt.Errorf("mapping VLAN %d to VNI %d on %s: %w", vid, vni, vxlan.Attrs().Name, err)
-		}
-		*mappings = append(*mappings, nl.TunnelInfo{Vid: vid, TunId: vni})
-	}
-
-	// Derive the desired VNIs from the mappings so a filter entry left behind
-	// by an interrupted remap is removed on this same pass.
-	desiredVnis := make(map[uint32]struct{}, len(*mappings))
-	for _, mapping := range *mappings {
-		desiredVnis[mapping.TunId] = struct{}{}
-	}
-	return ensureVniFiltersCached(vxlan.Attrs().Index, desiredVnis, filterEntries)
+	return state.converge(vxlan, vid, vni)
 }
 
-// ensureLocalFDBEntry installs the anycast MAC as a local FDB entry on the
-// switching bridge's CPU port, so gateway traffic is not flooded onto the
-// overlay and back.
-func ensureLocalFDBEntry(bridge *netlink.Bridge, vid uint16, mac net.HardwareAddr) error {
-	entries, err := netlink.NeighList(bridge.Index, unix.AF_BRIDGE)
+// refreshBridgeMTU copies the bridge's current MTU into the cached link after a
+// port is enslaved, which can lower the bridge MTU.
+func refreshBridgeMTU(bridge *netlink.Bridge) error {
+	current, err := netlink.LinkByIndex(bridge.Index)
 	if err != nil {
-		return fmt.Errorf("listing FDB entries on %s: %w", bridge.Name, err)
+		return fmt.Errorf("re-reading MTU of bridge %s: %w", bridge.Name, err)
 	}
-	for _, entry := range entries {
-		if entry.Vlan == int(vid) && bytes.Equal(entry.HardwareAddr, mac) &&
-			entry.State&netlink.NUD_PERMANENT != 0 {
-			return nil
-		}
-	}
-	fdb := &netlink.Neigh{
-		LinkIndex:    bridge.Index,
-		Family:       unix.AF_BRIDGE,
-		HardwareAddr: mac,
-		Vlan:         int(vid),
-		State:        netlink.NUD_PERMANENT,
-		Flags:        netlink.NTF_SELF,
-	}
-	if err := netlink.NeighSet(fdb); err != nil {
-		return fmt.Errorf("installing local gateway FDB entry on %s: %w", bridge.Name, err)
-	}
-	return nil
-}
-
-// removeLocalFDBEntry deletes the permanent local FDB entry installed for an
-// anycast MAC. Dynamic entries for the same MAC are left alone.
-func removeLocalFDBEntry(bridge *netlink.Bridge, vid uint16, mac net.HardwareAddr) error {
-	entries, err := netlink.NeighList(bridge.Index, unix.AF_BRIDGE)
-	if err != nil {
-		return fmt.Errorf("listing FDB entries on %s: %w", bridge.Name, err)
-	}
-	for _, entry := range entries {
-		if entry.Vlan != int(vid) || !bytes.Equal(entry.HardwareAddr, mac) ||
-			entry.State&netlink.NUD_PERMANENT == 0 {
-			continue
-		}
-		entry.Flags = netlink.NTF_SELF
-		if err := netlink.NeighDel(&entry); err != nil {
-			return fmt.Errorf("removing local gateway FDB entry from %s: %w", bridge.Name, err)
-		}
-	}
+	bridge.Attrs().MTU = current.Attrs().MTU
 	return nil
 }
 

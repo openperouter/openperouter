@@ -93,6 +93,28 @@ func DisableIPv6Forwarding(ifname string) Sysctl {
 	}
 }
 
+// EnableIPv4Forwarding returns the sysctl definition for enabling IPv4
+// forwarding on the given interface. It undoes a previous
+// DisableIPv4Forwarding on a reused endpoint.
+func EnableIPv4Forwarding(ifname string) Sysctl {
+	return Sysctl{
+		Path:        fmt.Sprintf("net/ipv4/conf/%s/forwarding", ifname),
+		Description: fmt.Sprintf("enable IPv4 forwarding on interface %s", ifname),
+		Value:       "1",
+	}
+}
+
+// EnableIPv6Forwarding returns the sysctl definition for enabling IPv6
+// forwarding on the given interface. It undoes a previous
+// DisableIPv6Forwarding on a reused endpoint.
+func EnableIPv6Forwarding(ifname string) Sysctl {
+	return Sysctl{
+		Path:        fmt.Sprintf("net/ipv6/conf/%s/forwarding", ifname),
+		Description: fmt.Sprintf("enable IPv6 forwarding on interface %s", ifname),
+		Value:       "1",
+	}
+}
+
 // ArpAcceptAll returns the sysctl definition for enabling arp_accept on all
 // running interfaces. Enabling arp_accept allows the kernel to create neighbor entries
 // from received Gratuitous ARP packets, which is critical for fast EVPN MAC/IP route

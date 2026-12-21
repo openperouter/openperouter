@@ -585,6 +585,81 @@ var _ = Describe("L2 VNI configuration", func() {
 		}, 30*time.Second, 1*time.Second).Should(Succeed())
 	})
 
+	It("should converge a reused endpoint in both directions", func() {
+		params := L2VNIParams{
+			VNIParams: VNIParams{
+				VRF:       "testred",
+				TargetNS:  testNSPath(),
+				VTEPIP:    "192.170.0.9/32",
+				VNI:       100,
+				VXLanPort: new(int32(4789)),
+			},
+			HostMaster: &HostMaster{
+				Name: new(bridgeName),
+				Type: BridgeLinkType,
+			},
+		}
+		createVRFInNamespace(testNS, params.VRF)
+
+		By("creating the endpoint without gateways, disabling forwarding")
+		Expect(newConfiguratorForTest(ovsClient).SetupL2VNI(context.Background(), params)).To(Succeed())
+		Expect(netnamespace.In(testNS, func() error {
+			endpoint, err := netlink.LinkByName(BridgeName(params.VNI))
+			if err != nil {
+				return err
+			}
+			for _, read := range []func(string) sysctl.Sysctl{
+				sysctl.DisableIPv4Forwarding,
+				sysctl.DisableIPv6Forwarding,
+			} {
+				value, err := sysctl.Read(read(endpoint.Attrs().Name))
+				if err != nil {
+					return err
+				}
+				Expect(value).To(Equal("0"))
+			}
+			return nil
+		})).To(Succeed())
+
+		By("adding gateways, re-enabling forwarding")
+		params.L2GatewayIPs = []string{"192.168.1.0/24"}
+		Expect(newConfiguratorForTest(ovsClient).SetupL2VNI(context.Background(), params)).To(Succeed())
+		Expect(netnamespace.In(testNS, func() error {
+			endpoint, err := netlink.LinkByName(BridgeName(params.VNI))
+			if err != nil {
+				return err
+			}
+			for _, read := range []func(string) sysctl.Sysctl{
+				sysctl.EnableIPv4Forwarding,
+				sysctl.EnableIPv6Forwarding,
+			} {
+				value, err := sysctl.Read(read(endpoint.Attrs().Name))
+				if err != nil {
+					return err
+				}
+				Expect(value).To(Equal("1"))
+			}
+			return nil
+		})).To(Succeed())
+
+		By("changing the gateways, dropping the stale permanent address")
+		params.L2GatewayIPs = []string{"192.168.2.0/24"}
+		Expect(newConfiguratorForTest(ovsClient).SetupL2VNI(context.Background(), params)).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(netnamespace.In(testNS, func() error {
+				validateL2VNI(g, params)
+				endpoint, err := netlink.LinkByName(BridgeName(params.VNI))
+				if err != nil {
+					return err
+				}
+				stale, err := interfaceHasIP(endpoint, "192.168.1.0/24")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(stale).To(BeFalse(), "endpoint still has the stale gateway address")
+				return nil
+			})).To(Succeed())
+		}, 30*time.Second, 1*time.Second).Should(Succeed())
+	})
+
 	It("should work with multiple L2VNIs + cleanup", func() {
 		params := []L2VNIParams{
 			{
