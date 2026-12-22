@@ -1496,13 +1496,44 @@ func TestFabricTransitReload(t *testing.T) {
 	})
 }
 
-// showRunningConfig returns the running config of the FRR test container.
+// showRunningConfig returns the running config of the FRR test container
+// without `vrf` stanzas. frr-reload.py leaves empty `vrf` stanzas behind and
+// a VRF that is still active (its host network device exists) cannot be
+// deleted, so the leftovers are accepted in production; drop them here to
+// keep the baseline comparison meaningful.
 func showRunningConfig(t *testing.T) string {
 	running, err := dockertest.RunVtysh("show running-config")
 	if err != nil {
 		t.Fatalf("failed to read the running config: %s", err)
 	}
-	return running
+	return withoutVRFStanzas(running)
+}
+
+// withoutVRFStanzas drops the `vrf <name>` stanza together with
+// the trailing `!` line vtysh prints, so leftover empty VRF stanzas do
+// not show up in the comparison.
+func withoutVRFStanzas(config string) string {
+	filtered := []string{}
+	inStanza := false
+	lines := strings.Split(config, "\n")
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(trimmed, "vrf ") {
+			inStanza = true
+			continue
+		}
+		if strings.HasPrefix(trimmed, "exit-vrf") {
+			inStanza = false
+			// VRF always adds a line with an empty comment "!", so skip that one.
+			i++
+			continue
+		}
+		if inStanza {
+			continue
+		}
+		filtered = append(filtered, lines[i])
+	}
+	return strings.Join(filtered, "\n")
 }
 
 // showDaemons returns the list of running daemons.
