@@ -31,16 +31,20 @@ func update(
 	vtyshRunner func(...string) (string, error),
 ) error {
 	slog.Info("config update", "path", path)
-	if err := clearStaleISISInterfaces(path, vtyshRunner); err != nil {
+	desired, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("failed to read desired config %s: %w", path, err)
+	}
+	if err := clearStaleISISInterfaces(string(desired), vtyshRunner); err != nil {
 		return err
 	}
-	if err := clearStaleISISRouter(path, vtyshRunner); err != nil {
+	if err := clearStaleISISRouter(string(desired), vtyshRunner); err != nil {
 		return err
 	}
-	if err := clearStaleBFD(path, vtyshRunner); err != nil {
+	if err := clearStaleBFD(string(desired), vtyshRunner); err != nil {
 		return err
 	}
-	if err := clearStaleBGPSrv6(path, vtyshRunner); err != nil {
+	if err := clearStaleBGPSrv6(string(desired), vtyshRunner); err != nil {
 		return err
 	}
 	if err := reloadAction(path, test); err != nil {
@@ -117,7 +121,7 @@ func runVtysh(commands ...string) (string, error) {
 // interface-level passive setting while the ISIS instance still exists
 // fixes the issue, leading reloads to succeed. See openperouter issue #645
 // and upstream FRR issue https://github.com/FRRouting/frr/issues/10133.
-func clearStaleISISInterfaces(desiredConfigPath string, vtyshRunner func(...string) (string, error)) error {
+func clearStaleISISInterfaces(desired string, vtyshRunner func(...string) (string, error)) error {
 	running, err := vtyshRunner("show running-config")
 	if err != nil {
 		return fmt.Errorf("failed to read running config: %w", err)
@@ -129,11 +133,7 @@ func clearStaleISISInterfaces(desiredConfigPath string, vtyshRunner func(...stri
 		return nil
 	}
 
-	desired, err := os.ReadFile(desiredConfigPath)
-	if err != nil {
-		return fmt.Errorf("failed to read desired config %s: %w", desiredConfigPath, err)
-	}
-	desiredPassiveInterfaces := isisPassiveInterfaces(string(desired))
+	desiredPassiveInterfaces := isisPassiveInterfaces(desired)
 
 	passiveInterfacesToRemove := map[string]struct{}{}
 	for runningPassiveInterface := range runningPassiveInterfaces {
@@ -161,7 +161,7 @@ func clearStaleISISInterfaces(desiredConfigPath string, vtyshRunner func(...stri
 // forever (openperouter issue #1033). Removing the stale instance through
 // vtysh before the reload keeps it out of the reloader's diff, so the reload
 // succeeds without the leftover stanza.
-func clearStaleISISRouter(desiredConfigPath string, vtyshRunner func(...string) (string, error)) error {
+func clearStaleISISRouter(desired string, vtyshRunner func(...string) (string, error)) error {
 	running, err := vtyshRunner("show running-config")
 	if err != nil {
 		return fmt.Errorf("failed to read running config: %w", err)
@@ -173,11 +173,7 @@ func clearStaleISISRouter(desiredConfigPath string, vtyshRunner func(...string) 
 		return nil
 	}
 
-	desired, err := os.ReadFile(desiredConfigPath)
-	if err != nil {
-		return fmt.Errorf("failed to read desired config %s: %w", desiredConfigPath, err)
-	}
-	desiredInstances := isisInstances(string(desired))
+	desiredInstances := isisInstances(desired)
 
 	instancesToRemove := map[string]struct{}{}
 	for runningInstance := range runningInstances {
@@ -204,7 +200,7 @@ func clearStaleISISRouter(desiredConfigPath string, vtyshRunner func(...string) 
 // #1033). Removing the `bfd` node through vtysh before the reload keeps it
 // out of the reloader's diff, so the reload succeeds without the leftover
 // stanza.
-func clearStaleBFD(desiredConfigPath string, vtyshRunner func(...string) (string, error)) error {
+func clearStaleBFD(desired string, vtyshRunner func(...string) (string, error)) error {
 	running, err := vtyshRunner("show running-config")
 	if err != nil {
 		return fmt.Errorf("failed to read running config: %w", err)
@@ -215,13 +211,9 @@ func clearStaleBFD(desiredConfigPath string, vtyshRunner func(...string) (string
 		return nil
 	}
 
-	desired, err := os.ReadFile(desiredConfigPath)
-	if err != nil {
-		return fmt.Errorf("failed to read desired config %s: %w", desiredConfigPath, err)
-	}
 	// The desired config renders the `bfd` stanza only when it holds BFD
 	// profiles, so a stanza in both configs means the reload manages it.
-	if hasBFDStanza(string(desired)) {
+	if hasBFDStanza(desired) {
 		return nil
 	}
 
@@ -239,7 +231,7 @@ func clearStaleBFD(desiredConfigPath string, vtyshRunner func(...string) (string
 // config forever (openperouter issue #1033). Removing the stanza through
 // vtysh before the reload, restoring the srv6-only default, keeps it out of
 // the reloader's diff, so the reload succeeds without the leftover stanza.
-func clearStaleBGPSrv6(desiredConfigPath string, vtyshRunner func(...string) (string, error)) error {
+func clearStaleBGPSrv6(desired string, vtyshRunner func(...string) (string, error)) error {
 	running, err := vtyshRunner("show running-config")
 	if err != nil {
 		return fmt.Errorf("failed to read running config: %w", err)
@@ -251,11 +243,7 @@ func clearStaleBGPSrv6(desiredConfigPath string, vtyshRunner func(...string) (st
 		return nil
 	}
 
-	desired, err := os.ReadFile(desiredConfigPath)
-	if err != nil {
-		return fmt.Errorf("failed to read desired config %s: %w", desiredConfigPath, err)
-	}
-	desiredStanzas := bgpSrv6Stanzas(string(desired))
+	desiredStanzas := bgpSrv6Stanzas(desired)
 
 	stanzasToRemove := map[string]struct{}{}
 	for runningStanza := range runningStanzas {
