@@ -38,3 +38,6 @@ logs_*/
 .silentclean.log
 
 cmd/hostbridge/hostbridge
+
+# benchmarkcheck tool binary (go build inside hack/benchmarkcheck)
+hack/benchmarkcheck/benchmarkcheck

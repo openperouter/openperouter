@@ -29,9 +29,10 @@ type interfacesConfiguration struct {
 // datapath reconcile cycle, either because they were configured or because
 // their setup failed transiently.
 type vnis struct {
-	l3VNIs []hostnetwork.L3VNIParams
-	l3VPNs []hostnetwork.L3VPNParams
-	l2VNIs []hostnetwork.L2VNIParams
+	l3VNIs   []hostnetwork.L3VNIParams
+	l3VPNs   []hostnetwork.L3VPNParams
+	l2VNIs   []hostnetwork.L2VNIParams
+	l2Trunks []hostnetwork.L2TrunkParams
 }
 
 // KernelDatapathConfigurator configures the host via kernel netlink calls.
@@ -71,11 +72,20 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 		return fmt.Errorf("failed to check if target namespace %s has underlay: %w", config.targetNamespace, err)
 	}
 	if len(currentUnderlayIfaces) > 0 && len(config.Underlays) == 0 {
-		restoreUnderlay(ctx, ovsClient, ns, currentUnderlayIfaces)
-		return nil
+		return restoreUnderlay(ctx, ovsClient, ns, currentUnderlayIfaces)
 	}
 
 	if len(config.Underlays) == 0 {
+		// Teardown must stay actionable after the underlay is gone: a
+		// previous removal can have failed partway and left trunk devices
+		// behind, and this early return is the only path those reconciles
+		// take. Return the error so the controller requeues and retries
+		// instead of waiting for an unrelated event. Nodes without trunks
+		// pay two netlink dumps and nothing else.
+		if err := hostnetwork.RemoveAllTrunks(ctx, ns); err != nil {
+			return fmt.Errorf("%w: failed to remove l2trunks after underlay removal: %w",
+				openpeerrors.ErrTransient, err)
+		}
 		return nil // nothing to do
 	}
 
@@ -85,6 +95,7 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 		Underlays:     config.Underlays,
 		L3VNIs:        config.L3VNIs,
 		L2VNIs:        config.L2VNIs,
+		L2Trunks:      config.L2Trunks,
 		L3VPNs:        config.L3VPNs,
 		L3Passthrough: config.L3Passthrough,
 	}
@@ -110,6 +121,9 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 		if err := hostnetwork.RemoveAllVNIsInNamespace(ns, ovsClient); err != nil {
 			slog.Warn("failed to remove vnis during underlay change", "err", err)
 		}
+		if err := hostnetwork.RemoveAllTrunks(ctx, ns); err != nil {
+			slog.Warn("failed to remove l2trunks during underlay change", "err", err)
+		}
 		bridgerefresh.StopAllVNIs()
 	}
 
@@ -123,6 +137,8 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 		hostConfig.L3VNIs[i].RouterMAC = routerMAC
 	}
 
+	var resourceErrors []error
+
 	hostLinks, err := netlink.LinkList()
 	if err != nil {
 		return fmt.Errorf("failed to list host links: %w", err)
@@ -133,7 +149,17 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 		return fmt.Errorf("failed to list router links: %w", err)
 	}
 
-	vnisToKeep, resourceErrors := setupVNIs(ctx, ns, ovsClient, routerLinks, hostConfig)
+	// spec.trunk is immutable, so converting a standalone L2VNI to a
+	// trunk-attached one is a delete-and-recreate. Release the VNI from the old
+	// device before setup adds it to the trunk's shared device. A reclaim
+	// failure is scoped per-resource: it must not block every other VNI's
+	// setup.
+	if err := hostnetwork.ReclaimVNIs(ns, routerLinks, hostConfig.L2VNIs); err != nil {
+		resourceErrors = append(resourceErrors, fmt.Errorf("failed to reclaim trunk VNIs: %w", err))
+	}
+
+	vnisToKeep, setupErrors := setupVNIs(ctx, ns, ovsClient, routerLinks, hostConfig)
+	resourceErrors = append(resourceErrors, setupErrors...)
 	slog.InfoContext(ctx, "setting up passthrough")
 	if hostConfig.L3Passthrough != nil {
 		if err := hostnetwork.SetupPassthroughInNamespace(ctx, ns, *hostConfig.L3Passthrough); err != nil {
@@ -142,6 +168,15 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 		}
 	}
 
+	configuredVNIs, configuredVRFs := collectConfiguredResources(vnisToKeep)
+
+	return reconcileRemovals(ctx, ovsClient, ns, config, vnisToKeep, configuredVNIs, configuredVRFs,
+		hostLinks, routerLinks, resourceErrors)
+}
+
+// collectConfiguredResources computes the VNIs that must stay on the node and
+// the VRFs still referenced, from what the setup phase configured.
+func collectConfiguredResources(vnisToKeep vnis) ([]hostnetwork.VNIParams, map[string]bool) {
 	configuredVNIs := make([]hostnetwork.VNIParams, 0, len(vnisToKeep.l3VNIs)+len(vnisToKeep.l2VNIs))
 	configuredVRFs := map[string]bool{}
 	for _, vni := range vnisToKeep.l3VNIs {
@@ -149,17 +184,41 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 		configuredVRFs[vni.VRF] = true
 	}
 	for _, l2vni := range vnisToKeep.l2VNIs {
-		configuredVNIs = append(configuredVNIs, l2vni.VNIParams)
 		configuredVRFs[l2vni.VRF] = true
+		// A trunk-attached L2VNI owns no standalone devices; its endpoint is
+		// owned by the trunk's own garbage collection.
+		if l2vni.IsTrunkAttached() {
+			continue
+		}
+		configuredVNIs = append(configuredVNIs, l2vni.VNIParams)
 	}
 	for _, l3vpn := range vnisToKeep.l3VPNs {
 		configuredVRFs[l3vpn.VRF] = true
 	}
+	return configuredVNIs, configuredVRFs
+}
 
+// reconcileRemovals removes the devices of resources the configuration no
+// longer references, joining any failure with the setup errors.
+func reconcileRemovals(
+	ctx context.Context,
+	ovsClient *hostnetwork.OVSClient,
+	ns netns.NsHandle,
+	config interfacesConfiguration,
+	vnisToKeep vnis,
+	configuredVNIs []hostnetwork.VNIParams,
+	configuredVRFs map[string]bool,
+	hostLinks, routerLinks []netlink.Link,
+	resourceErrors []error,
+) error {
 	slog.InfoContext(ctx, "removing deleted vnis")
 	if err := hostnetwork.RemoveNonConfiguredVNIsFromLinks(
 		ovsClient, ns, configuredVNIs, hostLinks, routerLinks); err != nil {
 		return errors.Join(append(resourceErrors, fmt.Errorf("failed to remove deleted vnis: %w", err))...)
+	}
+	if err := hostnetwork.ConvergeTrunks(
+		ctx, ns, vnisToKeep.l2Trunks, vnisToKeep.l2VNIs, routerLinks, hostLinks); err != nil {
+		return errors.Join(append(resourceErrors, fmt.Errorf("failed to remove deleted l2trunks: %w", err))...)
 	}
 	bridgerefresh.StopForRemovedVNIs(vnisToKeep.l2VNIs)
 
@@ -193,7 +252,8 @@ func setupVNIs(
 	routerLinks []netlink.Link,
 	hostConfig conversion.HostConfigData,
 ) (vnis, []error) {
-	if len(hostConfig.L3VNIs) == 0 && len(hostConfig.L3VPNs) == 0 && len(hostConfig.L2VNIs) == 0 {
+	if len(hostConfig.L3VNIs) == 0 && len(hostConfig.L3VPNs) == 0 &&
+		len(hostConfig.L2VNIs) == 0 && len(hostConfig.L2Trunks) == 0 {
 		return vnis{}, nil
 	}
 
@@ -204,16 +264,19 @@ func setupVNIs(
 	}
 
 	failedL3Domains := map[string]struct{}{}
+	failedTrunks := map[string]error{}
+	configuredTrunks, trunkErrors := setupL2Trunks(ctx, configurator, hostConfig.L2Trunks, failedTrunks)
 	configuredL3VNIs, l3VNIErrors := setupL3VNIs(ctx, configurator, hostConfig.L3VNIs, failedL3Domains)
 	configuredL3VPNs, l3VPNErrors := setupL3VPNs(ctx, configurator, hostConfig.L3VPNs, failedL3Domains)
 
-	configuredL2VNIs, l2VNIErrors := setupL2VNIs(ctx, configurator, hostConfig.L2VNIs, failedL3Domains)
+	configuredL2VNIs, l2VNIErrors := setupL2VNIs(ctx, configurator, hostConfig.L2VNIs, failedL3Domains, failedTrunks)
 
 	return vnis{
-		l3VNIs: configuredL3VNIs,
-		l3VPNs: configuredL3VPNs,
-		l2VNIs: configuredL2VNIs,
-	}, slices.Concat(l3VNIErrors, l3VPNErrors, l2VNIErrors)
+		l3VNIs:   configuredL3VNIs,
+		l3VPNs:   configuredL3VPNs,
+		l2VNIs:   configuredL2VNIs,
+		l2Trunks: configuredTrunks,
+	}, slices.Concat(trunkErrors, l3VNIErrors, l3VPNErrors, l2VNIErrors)
 }
 
 // vnisFromHostConfig returns every VNI of the host configuration, so a failure
@@ -221,9 +284,10 @@ func setupVNIs(
 // retry.
 func vnisFromHostConfig(hostConfig conversion.HostConfigData) vnis {
 	return vnis{
-		l3VNIs: hostConfig.L3VNIs,
-		l3VPNs: hostConfig.L3VPNs,
-		l2VNIs: hostConfig.L2VNIs,
+		l3VNIs:   hostConfig.L3VNIs,
+		l3VPNs:   hostConfig.L3VPNs,
+		l2VNIs:   hostConfig.L2VNIs,
+		l2Trunks: hostConfig.L2Trunks,
 	}
 }
 
@@ -241,10 +305,13 @@ func errorsForVNIs(hostConfig conversion.HostConfigData, err error) []error {
 	for _, vni := range hostConfig.L2VNIs {
 		allErrors = append(allErrors, overlayAttachmentError(openpeerrors.KindL2VNI, vni.Name, err.Error()))
 	}
+	for _, trunk := range hostConfig.L2Trunks {
+		allErrors = append(allErrors, overlayAttachmentError(openpeerrors.KindL2Trunk, trunk.Name, err.Error()))
+	}
 	return allErrors
 }
 
-// A VNIConfigurator implements all three interfaces below. Each setup function
+// A VNIConfigurator implements all four interfaces below. Each setup function
 // accepts only the one it uses.
 type l3VNIConfigurator interface {
 	SetupL3VNI(context.Context, hostnetwork.L3VNIParams) error
@@ -256,6 +323,11 @@ type l3VPNConfigurator interface {
 
 type l2VNIConfigurator interface {
 	SetupL2VNI(context.Context, hostnetwork.L2VNIParams) error
+	SetupL2TrunkVNI(context.Context, hostnetwork.L2VNIParams) error
+}
+
+type l2TrunkConfigurator interface {
+	SetupL2Trunk(context.Context, hostnetwork.L2TrunkParams) error
 }
 
 // setupL3VNIs sets up every L3VNI through the configurator, and returns the
@@ -304,15 +376,46 @@ func setupL3VPNs(
 	return configured, errs
 }
 
-// setupL2VNIs sets up every L2VNI whose routing domain is healthy, and
-// returns the ones whose devices must stay on the node, plus an error for each
-// L2VNI that failed. An L2VNI of a failed routing domain is reported and is not
-// set up on top of the missing domain.
+// setupL2Trunks sets up every L2Trunk before the L2VNIs that reference them.
+// A failed trunk is reported in failedTrunks with the error that caused it,
+// so L2VNIs blocked by it can honor the same transient/permanent keep policy.
+func setupL2Trunks(
+	ctx context.Context,
+	configurator l2TrunkConfigurator,
+	l2Trunks []hostnetwork.L2TrunkParams,
+	failedTrunks map[string]error,
+) ([]hostnetwork.L2TrunkParams, []error) {
+	var kept []hostnetwork.L2TrunkParams
+	var errs []error
+	for _, trunk := range l2Trunks {
+		slog.InfoContext(ctx, "setting up L2Trunk", "l2trunk", trunk.Name, "namespace", trunk.Namespace)
+		err := configurator.SetupL2Trunk(ctx, trunk)
+		if err != nil {
+			errs = append(errs, overlayAttachmentError(openpeerrors.KindL2Trunk, trunk.Name, err.Error()))
+			failedTrunks[hostnetwork.TrunkID(trunk.Namespace, trunk.Name)] = err
+		}
+		// Mirror the L2VNI policy: a transient failure keeps the devices the
+		// trunk already has; any other failure lets the cleanup remove them.
+		if err == nil || isErrorTransient(err) {
+			kept = append(kept, trunk)
+		}
+	}
+	return kept, errs
+}
+
+// setupL2VNIs sets up every L2VNI whose routing domain and trunk are healthy,
+// and returns the ones whose devices must stay on the node, plus an error for
+// each L2VNI that failed. An L2VNI of a failed routing domain or trunk is
+// reported and is not set up on top of the missing dependency. An L2VNI whose
+// trunk failed only transiently is still kept, so the next reconcile retries
+// the trunk against its existing datapath instead of having the cleanup tear
+// it down first.
 func setupL2VNIs(
 	ctx context.Context,
 	configurator l2VNIConfigurator,
 	l2VNIs []hostnetwork.L2VNIParams,
 	failedL3Domains map[string]struct{},
+	failedTrunks map[string]error,
 ) ([]hostnetwork.L2VNIParams, []error) {
 	var kept []hostnetwork.L2VNIParams
 	var errs []error
@@ -320,6 +423,14 @@ func setupL2VNIs(
 		if _, domainFailed := failedL3Domains[vni.VRF]; domainFailed {
 			errs = append(errs, overlayAttachmentError(openpeerrors.KindL2VNI, vni.Name,
 				fmt.Sprintf("L3 domain %q failed netlink provisioning", vni.VRF)))
+			continue
+		}
+		if trunkErr, trunkFailed := failedTrunkFor(vni, failedTrunks); trunkFailed {
+			errs = append(errs, overlayAttachmentError(openpeerrors.KindL2VNI, vni.Name,
+				fmt.Sprintf("L2Trunk %q failed netlink provisioning", vni.Trunk.Name)))
+			if isErrorTransient(trunkErr) {
+				kept = append(kept, vni)
+			}
 			continue
 		}
 		err := setupL2VNI(ctx, configurator, vni)
@@ -342,11 +453,29 @@ func setupL2VNI(
 	configurator l2VNIConfigurator,
 	vni hostnetwork.L2VNIParams,
 ) error {
+	if vni.IsTrunkAttached() {
+		slog.InfoContext(ctx, "setting up trunk-attached L2VNI",
+			"vni", vni.VNI, "trunk", vni.Trunk.Name, "tag", vni.Trunk.VLAN)
+		if err := configurator.SetupL2TrunkVNI(ctx, vni); err != nil {
+			return err
+		}
+		return bridgerefresh.StartForVNI(ctx, vni)
+	}
 	slog.InfoContext(ctx, "setting up L2VNI", "vni", vni.VNI)
 	if err := configurator.SetupL2VNI(ctx, vni); err != nil {
 		return err
 	}
 	return bridgerefresh.StartForVNI(ctx, vni)
+}
+
+// failedTrunkFor reports the error recorded for vni's trunk when the trunk
+// failed in this reconcile, so the caller can apply the shared keep policy.
+func failedTrunkFor(vni hostnetwork.L2VNIParams, failedTrunks map[string]error) (error, bool) {
+	if !vni.IsTrunkAttached() {
+		return nil, false
+	}
+	trunkErr, trunkFailed := failedTrunks[vni.Trunk.TrunkID]
+	return trunkErr, trunkFailed
 }
 
 // isErrorTransient reports whether a setup failure may go away on the next
@@ -373,7 +502,7 @@ func restoreUnderlay(
 	ovsClient *hostnetwork.OVSClient,
 	ns netns.NsHandle,
 	currentUnderlayIfaces []hostnetwork.UnderlayInterface,
-) {
+) error {
 	slog.InfoContext(ctx, "underlay removed, cleaning up VNIs and underlay interfaces")
 
 	if err := hostnetwork.RemoveAllVNIsInNamespace(ns, ovsClient); err != nil {
@@ -388,11 +517,26 @@ func restoreUnderlay(
 		slog.Warn("failed to remove vrfs after underlay removal", "err", err)
 	}
 
+	// A trunk-attached L2VNI owns no standalone devices, so the VNI cleanup
+	// above leaves the shared trunk state behind; remove it explicitly.
+	// Best effort: RestoreUnderlayInNamespace must still run afterwards.
+	// The error is retained and returned after restoration so the controller
+	// retries the trunk cleanup instead of waiting for an unrelated event.
+	trunkErr := hostnetwork.RemoveAllTrunks(ctx, ns)
+	if trunkErr != nil {
+		slog.Warn("failed to remove l2trunks after underlay removal", "err", trunkErr)
+	}
+
 	bridgerefresh.StopAllVNIs()
 	if err := hostnetwork.RestoreUnderlayInNamespace(ctx, ns,
 		currentUnderlayIfaces); err != nil {
 		slog.Warn("failed to remove underlay interfaces after underlay removal", "err", err)
 	}
+	if trunkErr != nil {
+		return fmt.Errorf("%w: failed to remove l2trunks after underlay removal: %w",
+			openpeerrors.ErrTransient, trunkErr)
+	}
+	return nil
 }
 
 func ensureSysctlsForConfig(ctx context.Context, config interfacesConfiguration, ns netns.NsHandle) error {

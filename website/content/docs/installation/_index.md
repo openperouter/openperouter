@@ -19,7 +19,7 @@ Before installing OpenPERouter, ensure you have:
 - Cluster administrator privileges (for creating namespaces and CRDs)
 - Network interfaces configured for BGP peering with external routers
 - Linux kernel **5.18 or later** when using EVPN VNIs with VXLAN VNI filtering, or when full IPv6 EVPN support is required. SRv6-only deployments are unaffected (see [VLAN-aware VNI dataplane]({{< ref "../concepts/vlan-aware-datapath.md" >}}) and [Sysctl Configuration]({{< ref "../configuration/sysctl.md" >}}))
-- Upgrading from a release with the per-VNI dataplane: the openperouter installation and its router namespace must be deleted first; see [VLAN-aware VNI dataplane]({{< ref "../concepts/vlan-aware-datapath.md" >}}) for the migration steps
+- Upgrading from a release with the per-VNI dataplane is not supported; the whole installation must be wiped and re-provisioned: delete the openperouter installation and its router namespace, then re-install; see [VLAN-aware VNI dataplane]({{< ref "../concepts/vlan-aware-datapath.md" >}})
 - For OpenShift: `oc` CLI tool and cluster admin access
 
 ## Installation Methods

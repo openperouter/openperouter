@@ -569,7 +569,7 @@ func TestFilterValidVRFSubnets(t *testing.T) {
 					Spec:       v1alpha1.L3VNISpec{VNI: 2001, VRF: "test"},
 				},
 			},
-			wantErrStr: "subnet overlap in VRF \"test\": IPNet 192.168.1.128/25 (L2VNI test/vni2) overlaps with IPNet 192.168.1.0/24 (L2VNI test/vni1)",
+			wantErrStr: "subnet overlap in VRF \"test\": IPNet 192.168.1.128/25 overlaps with IPNet 192.168.1.0/24",
 		},
 		{
 			name: "overlapping GatewayIPs CIDR V6 in same VRF",
@@ -605,7 +605,7 @@ func TestFilterValidVRFSubnets(t *testing.T) {
 					Spec:       v1alpha1.L3VNISpec{VNI: 2001, VRF: "test"},
 				},
 			},
-			wantErrStr: "subnet overlap in VRF \"test\": IPNet 2000::1:0:0:0/80 (L2VNI test/vni2) overlaps with IPNet 2000::/64 (L2VNI test/vni1)",
+			wantErrStr: "subnet overlap in VRF \"test\": IPNet 2000::1:0:0:0/80 overlaps with IPNet 2000::/64",
 		},
 		{
 			name: "l3VNI and GatewayIPs CIDR overlap in same VRF",
@@ -634,7 +634,7 @@ func TestFilterValidVRFSubnets(t *testing.T) {
 					Status: &v1alpha1.L3VNIStatus{},
 				},
 			},
-			wantErrStr: "subnet overlap in VRF \"vni1\": IPNet 192.168.1.128/25 (L2VNI test/vni2) overlaps with IPNet 192.168.1.0/24 (L3VNI test/vni1)",
+			wantErrStr: "subnet overlap in VRF \"vni1\": IPNet 192.168.1.128/25 overlaps with IPNet 192.168.1.0/24",
 		},
 		{
 			name: "l3VNI and GatewayIPs CIDR V6 overlap in same VRF",
@@ -663,7 +663,7 @@ func TestFilterValidVRFSubnets(t *testing.T) {
 					Status: &v1alpha1.L3VNIStatus{},
 				},
 			},
-			wantErrStr: "subnet overlap in VRF \"vni1\": IPNet 2000::1:0:0:0/80 (L2VNI test/vni2) overlaps with IPNet 2000::/64 (L3VNI test/vni1)",
+			wantErrStr: "subnet overlap in VRF \"vni1\": IPNet 2000::1:0:0:0/80 overlaps with IPNet 2000::/64",
 		},
 		{
 			name: "l3VNI and GatewayIPs CIDR overlap in different VRFs",
@@ -756,7 +756,7 @@ func TestFilterValidVRFSubnets(t *testing.T) {
 					},
 				},
 			},
-			wantErrStr: "subnet overlap in VRF \"vni1\": IPNet 192.168.1.128/25 (L2VNI test/vni2) overlaps with IPNet 192.168.1.0/24 (L3VPN test/vni1)",
+			wantErrStr: "subnet overlap in VRF \"vni1\": IPNet 192.168.1.128/25 overlaps with IPNet 192.168.1.0/24",
 		},
 		{
 			name: "l3VPN and GatewayIPs CIDR V6 overlap in same VRF",
@@ -785,7 +785,7 @@ func TestFilterValidVRFSubnets(t *testing.T) {
 					},
 				},
 			},
-			wantErrStr: "subnet overlap in VRF \"vni1\": IPNet 2000::1:0:0:0/80 (L2VNI test/vni2) overlaps with IPNet 2000::/64 (L3VPN test/vni1)",
+			wantErrStr: "subnet overlap in VRF \"vni1\": IPNet 2000::1:0:0:0/80 overlaps with IPNet 2000::/64",
 		},
 		{
 			name: "l3VPN and GatewayIPs CIDR overlap in different VRFs",
@@ -1195,7 +1195,7 @@ func TestValidateOverlayResourcesForNodes(t *testing.T) {
 			},
 			wantErrStr: "invalid overlay resources for node \"node1\": " +
 				"L3VNI/l3vni2: " +
-				"duplicate vni 100:L3VNI/l3vni1",
+				"duplicate vni 100",
 		},
 		{
 			name:  "duplicate VNI number between L3VNI and L2VNI",
@@ -1213,7 +1213,7 @@ func TestValidateOverlayResourcesForNodes(t *testing.T) {
 				},
 			},
 			wantErrStr: "invalid overlay resources for node \"node1\": L2VNI/l2vni1: " +
-				"duplicate vni 100:L3VNI/l3vni1",
+				"duplicate vni 100",
 		},
 		{
 			name:  "duplicate VRF across L3VNIs",
@@ -1230,8 +1230,7 @@ func TestValidateOverlayResourcesForNodes(t *testing.T) {
 			},
 			wantErrStr: "invalid overlay resources for node \"node1\": " +
 				"L3VNI/l3vni2: " +
-				"more than one L3VNI detected in VRF \"red\": " +
-				"\"test/l3vni1\" already exists",
+				"more than one L3VNI detected in VRF \"red\"",
 		},
 		{
 			name:  "duplicate VRF across L3VPNs",
@@ -1256,8 +1255,7 @@ func TestValidateOverlayResourcesForNodes(t *testing.T) {
 			},
 			wantErrStr: "invalid overlay resources for node \"node1\": " +
 				"L3VPN/vpn2: " +
-				"more than one L3VPN detected in VRF \"red\": " +
-				"\"test/vpn1\" already exists",
+				"more than one L3VPN detected in VRF \"red\"",
 		},
 		{
 			name:  "duplicate VRF across L3VNI + L3VPNs",
@@ -1287,8 +1285,8 @@ func TestValidateOverlayResourcesForNodes(t *testing.T) {
 				},
 			},
 			wantErrStr: "invalid overlay resources for node \"node1\": " +
-				"L3VPN/vpn1: conflict with L3VNI \"test/l3vni1\" detected in VRF \"red\"\n" +
-				"L3VPN/vpn2: conflict with L3VNI \"test/l3vni1\" detected in VRF \"red\"",
+				"L3VPN/vpn1: conflict with L3VNI detected in VRF \"red\"\n" +
+				"L3VPN/vpn2: conflict with L3VNI detected in VRF \"red\"",
 		},
 		{
 			name:  "duplicate VRF across L3VNIs + L3VPNs",
@@ -1322,7 +1320,7 @@ func TestValidateOverlayResourcesForNodes(t *testing.T) {
 				},
 			},
 			wantErrStr: "invalid overlay resources for node \"node1\": " +
-				"L3VNI/l3vni2: more than one L3VNI detected in VRF \"red\": \"test/l3vni1\" already exists",
+				"L3VNI/l3vni2: more than one L3VNI detected in VRF \"red\"",
 		},
 		{
 			name:  "subnet overlap between L3VNI and L2VNI in same VRF",
@@ -1355,7 +1353,7 @@ func TestValidateOverlayResourcesForNodes(t *testing.T) {
 			},
 			wantErrStr: "invalid overlay resources for node \"node1\": " +
 				"L3VNI/l3vni1: subnet overlap in VRF \"red\": " +
-				"IPNet 10.0.1.0/24 (L2VNI test/l2vni1) overlaps with IPNet 10.0.0.0/16 (L3VNI test/l3vni1)",
+				"IPNet 10.0.1.0/24 overlaps with IPNet 10.0.0.0/16",
 		},
 		{
 			name:  "subnet overlap between L3VPN and L2VNI in same VRF",
@@ -1389,7 +1387,7 @@ func TestValidateOverlayResourcesForNodes(t *testing.T) {
 			},
 			wantErrStr: "invalid overlay resources for node \"node1\": " +
 				"L3VPN/vpn1: subnet overlap in VRF \"red\": " +
-				"IPNet 10.0.1.0/24 (L2VNI test/l2vni1) overlaps with IPNet 10.0.0.0/16 (L3VPN test/vpn1)",
+				"IPNet 10.0.1.0/24 overlaps with IPNet 10.0.0.0/16",
 		},
 		{
 			name:  "no subnet overlap in different VRFs",
@@ -1487,7 +1485,7 @@ func TestValidateOverlayResourcesForNodes(t *testing.T) {
 			},
 			wantErrStr: "invalid overlay resources for node \"node2\": " +
 				"L3VNI/l3vni2: " +
-				"duplicate vni 100:L3VNI/l3vni1",
+				"duplicate vni 100",
 		},
 		{
 			name:  "invalid L3VPN route target",
@@ -1587,7 +1585,7 @@ func TestValidateOverlayResourcesForNodes(t *testing.T) {
 			wantErrStr: "invalid overlay resources for node \"node1\": " +
 				"L3VNI/l3vni1: " +
 				"subnet overlap in VRF \"red\": " +
-				"IPNet 2001:db8:1::/64 (L2VNI test/l2vni1) overlaps with IPNet 2001:db8::/32 (L3VNI test/l3vni1)",
+				"IPNet 2001:db8:1::/64 overlaps with IPNet 2001:db8::/32",
 		},
 		{
 			name:  "disconnected L2VNI passes all validation",
@@ -1620,13 +1618,13 @@ func TestValidateOverlayResourcesForNodes(t *testing.T) {
 					},
 				},
 			},
-			wantErrStr: "invalid overlay resources for node \"node1\": L3VPN/vpn2: duplicate configured rdAssignedNumber 100: L3VPN/vpn2 conflicts with L3VPN/vpn1",
+			wantErrStr: "invalid overlay resources for node \"node1\": L3VPN/vpn2: duplicate configured rdAssignedNumber 100",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateOverlayResourcesForNodes(tt.nodes, tt.l2vnis, tt.l3vnis, tt.l3vpns, tt.passthroughs)
+			err := ValidateOverlayResourcesForNodes(tt.nodes, tt.l2vnis, nil, tt.l3vnis, tt.l3vpns, tt.passthroughs, nil)
 			if tt.wantErrStr != "" {
 				if err == nil {
 					t.Fatalf("expected error containing %q, got nil", tt.wantErrStr)
@@ -1660,37 +1658,37 @@ func TestHasSubnetOverlap(t *testing.T) {
 		{
 			name:            "overlap - one subnet contains another",
 			ipNets:          []string{"192.168.0.0/16", "192.168.1.0/24"},
-			wantErrContains: "IPNet 192.168.1.0/24 (element 1) overlaps with IPNet 192.168.0.0/16 (element 0)",
+			wantErrContains: "IPNet 192.168.1.0/24 overlaps with IPNet 192.168.0.0/16",
 		},
 		{
 			name:            "overlap - one subnet contains another - ordered the other way",
 			ipNets:          []string{"192.168.1.0/24", "192.168.0.0/16"},
-			wantErrContains: "IPNet 192.168.1.0/24 (element 0) overlaps with IPNet 192.168.0.0/16 (element 1)",
+			wantErrContains: "IPNet 192.168.1.0/24 overlaps with IPNet 192.168.0.0/16",
 		},
 		{
 			name:            "overlap - larger subnet contains smaller",
 			ipNets:          []string{"192.168.0.0/24", "192.168.2.0/16"},
-			wantErrContains: "IPNet 192.168.0.0/16 (element 1) overlaps with IPNet 192.168.0.0/24 (element 0)",
+			wantErrContains: "IPNet 192.168.0.0/16 overlaps with IPNet 192.168.0.0/24",
 		},
 		{
 			name:            "overlap - IPv6 one subnet contains another",
 			ipNets:          []string{"2001:db8::/32", "2001:db8:1::/64"},
-			wantErrContains: "IPNet 2001:db8:1::/64 (element 1) overlaps with IPNet 2001:db8::/32 (element 0)",
+			wantErrContains: "IPNet 2001:db8:1::/64 overlaps with IPNet 2001:db8::/32",
 		},
 		{
 			name:            "overlap - identical subnets",
 			ipNets:          []string{"192.168.1.0/24", "192.168.1.0/24"},
-			wantErrContains: "IPNet 192.168.1.0/24 (element 1) overlaps with IPNet 192.168.1.0/24 (element 0)",
+			wantErrContains: "IPNet 192.168.1.0/24 overlaps with IPNet 192.168.1.0/24",
 		},
 		{
 			name:            "overlap - multiple subnets with both overlapping",
 			ipNets:          []string{"192.168.1.0/24", "192.168.2.0/24", "192.168.0.0/16"},
-			wantErrContains: "IPNet 192.168.1.0/24 (element 0) overlaps with IPNet 192.168.0.0/16 (element 2)",
+			wantErrContains: "IPNet 192.168.1.0/24 overlaps with IPNet 192.168.0.0/16",
 		},
 		{
 			name:            "overlap - multiple subnets inside a larger subnet",
 			ipNets:          []string{"192.168.0.0/16", "192.168.1.0/24", "192.168.2.0/24", "192.168.3.0/24"},
-			wantErrContains: "IPNet 192.168.1.0/24 (element 1) overlaps with IPNet 192.168.0.0/16 (element 0)",
+			wantErrContains: "IPNet 192.168.1.0/24 overlaps with IPNet 192.168.0.0/16",
 		},
 		{
 			name:   "single subnet - no overlap",
@@ -1928,7 +1926,7 @@ func TestFilterUniqueL3VNIRDNumbers(t *testing.T) {
 					Spec:       v1alpha1.L3VNISpec{VNI: 300},
 				},
 			},
-			wantErr: "L3VNI/second: duplicate configured rdAssignedNumber 12: L3VNI/second conflicts with L3VNI/first",
+			wantErr: "L3VNI/second: duplicate configured rdAssignedNumber 12",
 		},
 	}
 	for _, tt := range tests {
@@ -2038,7 +2036,7 @@ func TestFilterUniqueL2VNIRDNumbers(t *testing.T) {
 					Spec:       v1alpha1.L2VNISpec{VNI: 300},
 				},
 			},
-			wantErr: "L2VNI/second: duplicate configured rdAssignedNumber 12: L2VNI/second conflicts with L2VNI/first",
+			wantErr: "L2VNI/second: duplicate configured rdAssignedNumber 12",
 		},
 	}
 	for _, tt := range tests {

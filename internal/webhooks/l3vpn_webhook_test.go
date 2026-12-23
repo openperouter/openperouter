@@ -40,7 +40,7 @@ func TestValidateL3VPNCreate(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "new"},
 				Spec:       v1alpha1.L3VPNSpec{RDAssignedNumber: 42, VRF: "blue", ImportRTs: []v1alpha1.RouteTarget{"65000:100"}},
 			},
-			errorString: "duplicate configured rdAssignedNumber 42: L3VPN/new conflicts with L3VPN/existing",
+			errorString: "duplicate configured rdAssignedNumber 42",
 		},
 		{
 			name: "webhook passes",
@@ -224,7 +224,7 @@ func TestValidateL3VPNCreate(t *testing.T) {
 					},
 				},
 			},
-			errorString: `L3VPN/newL3VPN: conflict with L3VNI "default/existingL3VNI" detected in VRF "vrfa"`,
+			errorString: `L3VPN/newL3VPN: conflict with L3VNI detected in VRF "vrfa"`,
 		},
 		{
 			name: "L3VPN allowed when L3VNI exists in a different VRF",

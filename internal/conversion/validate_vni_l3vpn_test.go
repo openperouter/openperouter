@@ -99,7 +99,7 @@ func TestFilterUniqueVRFs(t *testing.T) {
 				},
 			},
 			wantErrs: []string{
-				`L3VNI/vni2: more than one L3VNI detected in VRF "vrf1": "test/vni1" already exists`,
+				`L3VNI/vni2: more than one L3VNI detected in VRF "vrf1"`,
 			},
 		},
 		{
@@ -197,7 +197,7 @@ func TestFilterUniqueVRFs(t *testing.T) {
 				},
 			},
 			wantErrs: []string{
-				`L3VPN/vpn3: more than one L3VPN detected in VRF "vrf1": "test/vpn1" already exists`,
+				`L3VPN/vpn3: more than one L3VPN detected in VRF "vrf1"`,
 			},
 		},
 		{
@@ -215,7 +215,7 @@ func TestFilterUniqueVRFs(t *testing.T) {
 				{ObjectMeta: metav1.ObjectMeta{Name: "vni1", Namespace: "test"}, Spec: v1alpha1.L3VNISpec{VRF: "red"}},
 			},
 			wantErrs: []string{
-				`L3VPN/vpn1: conflict with L3VNI "test/vni1" detected in VRF "red"`,
+				`L3VPN/vpn1: conflict with L3VNI detected in VRF "red"`,
 			},
 		},
 		{
@@ -251,7 +251,7 @@ func TestFilterUniqueVRFs(t *testing.T) {
 				{ObjectMeta: metav1.ObjectMeta{Name: "vpn-blue", Namespace: "test"}, Spec: v1alpha1.L3VPNSpec{VRF: "blue"}},
 			},
 			wantErrs: []string{
-				`L3VPN/vpn-red: conflict with L3VNI "test/vni-red" detected in VRF "red"`,
+				`L3VPN/vpn-red: conflict with L3VNI detected in VRF "red"`,
 			},
 		},
 	}

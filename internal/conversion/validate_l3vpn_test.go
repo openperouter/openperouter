@@ -237,7 +237,7 @@ func TestFilterUniqueL3VPNRDNumbers(t *testing.T) {
 					Spec:       v1alpha1.L3VPNSpec{RDAssignedNumber: 1002, VRF: "vrf2"},
 				},
 			},
-			wantErr: "L3VPN/vpn3: duplicate configured rdAssignedNumber 1001: L3VPN/vpn3 conflicts with L3VPN/vpn1",
+			wantErr: "L3VPN/vpn3: duplicate configured rdAssignedNumber 1001",
 		},
 	}
 

@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 
 	openpeerrors "github.com/openperouter/openperouter/internal/errors"
+	"github.com/openperouter/openperouter/internal/hostnetwork/bridgefdb"
 	"github.com/openperouter/openperouter/internal/ipvalidation"
 	"github.com/openperouter/openperouter/internal/netnamespace"
 	"github.com/openperouter/openperouter/internal/ovsmodel"
+	"github.com/openperouter/openperouter/internal/sysctl"
 	libovsclient "github.com/ovn-kubernetes/libovsdb/client"
 	"github.com/ovn-kubernetes/libovsdb/model"
 	"github.com/ovn-kubernetes/libovsdb/ovsdb"
@@ -57,15 +60,7 @@ type LinkIPs struct {
 	NSIPv6   string
 }
 
-type L2VNIAttachment int
-
-const (
-	L2VNIAttachmentHost L2VNIAttachment = iota
-	L2VNIAttachmentVFTrunk
-)
-
 type L2VNIParams struct {
-	Attachment L2VNIAttachment
 	VNIParams
 	Name         string
 	L2GatewayIPs []string
@@ -75,20 +70,33 @@ type L2VNIParams struct {
 
 // L2VNITrunkParams maps an L2VNI to a VLAN tag on an L2Trunk.
 type L2VNITrunkParams struct {
-	Name string
-	VLAN int32
+	TrunkID string
+	Name    string
+	VLAN    int32
 }
 
-// L2TrunkParams describes the port carrying the VLAN-tagged traffic of the
-// L2VNIs referencing an L2Trunk.
+// IsTrunkAttached reports whether the L2VNI is attached to an L2Trunk with a
+// usable trunk ID. A Trunk without one is standalone everywhere.
+func (p L2VNIParams) IsTrunkAttached() bool {
+	return p.Trunk != nil && p.Trunk.TrunkID != ""
+}
+
+// L2TrunkParams is the simple trunk shared by every trunk type: the trunk
+// identity plus the host attachment the kernel datapath uses.
 type L2TrunkParams struct {
-	Name     string
-	TargetNS string
-	SRIOV    *SRIOVTrunkParams
+	Name           string
+	Namespace      string
+	TargetNS       string
+	HostMaster     *HostMaster
+	VTEPIP         string
+	VXLanPort      int32
+	TunnelOverhead int
 }
 
-// SRIOVTrunkParams identifies the SR-IOV VF used as the trunk port.
+// SRIOVTrunkParams extends L2TrunkParams with the SR-IOV VF the grout
+// datapath binds as the trunk port.
 type SRIOVTrunkParams struct {
+	L2TrunkParams
 	PFName            string
 	VFIndex           int32
 	AcceleratedConfig *AcceleratedConfigParams
@@ -104,6 +112,19 @@ type VNIConfigurator struct {
 	vtepDeviceIndex int
 	snapshot        *kernelSnapshot
 	takenTables     map[uint32]struct{}
+	// trunkVNIStates caches each trunk VXLAN's tunnel mappings and VNI filter
+	// entries across every L2VNI on the same trunk, keyed by trunk id. The
+	// devices and their VLAN memberships are tracked by the reconcile
+	// snapshot; this is only the mapping state, which the snapshot does not
+	// hold. It lives for the configurator's lifetime, i.e. one datapath
+	// reconcile.
+	trunkVNIStates map[string]*vniMappingState
+	// fdb caches each bridge's FDB for one reconcile pass, so a trunk with many
+	// tags does not dump the same table once per tag.
+	fdb bridgefdb.Set
+	// vrfLinks caches the VRFs resolved during the pass; they cannot change
+	// within one reconcile.
+	vrfLinks map[string]*netlink.Vrf
 }
 
 type HostMaster struct {
@@ -156,7 +177,7 @@ func NewVNIConfigurator(ns netns.NsHandle, ovsClient *OVSClient, routerLinks []n
 		underlayMTU:     underlayMTU,
 		vtepDeviceIndex: vtepDeviceIndex,
 		snapshot:        snapshot,
-		takenTables:     takenRoutingTables(snapshot.links),
+		takenTables:     takenRoutingTables(routerLinks),
 	}, nil
 }
 
@@ -182,10 +203,7 @@ func (c *VNIConfigurator) SetupL3VNI(ctx context.Context, params L3VNIParams) er
 		return fmt.Errorf("SetupL3VNI: failed to setup VNI: %w", err)
 	}
 	if err := netnamespace.In(c.ns, func() error {
-		if params.VRF == "" {
-			return detachEndpointFromVRF(endpoint)
-		}
-		return enslaveEndpointToVRF(endpoint, params.VRF)
+		return c.enslaveEndpointToVRF(endpoint, params.VRF)
 	}); err != nil {
 		return fmt.Errorf("SetupL3VNI: failed to attach L3-SVI to VRF %s: %w", params.VRF, err)
 	}
@@ -224,23 +242,35 @@ func bridgeMACOption(mac net.HardwareAddr) NetlinkOption {
 	}
 }
 
+// gatewayEndpointOptions returns the options a br-pe-<vni> endpoint needs when
+// the VNI has a gateway: the same MAC on every node keeps the distributed
+// gateway identity shared. A VNI without gateways needs none. The gateway IPs
+// are validated first: both declaration paths compute the options before any
+// device is programmed, so an invalid gateway IP is rejected before the SVI
+// is touched.
+func gatewayEndpointOptions(params L2VNIParams) ([]NetlinkOption, error) {
+	if err := ipvalidation.ValidateL2GatewayIPs(params.L2GatewayIPs); err != nil {
+		return nil, err
+	}
+	if len(params.L2GatewayIPs) == 0 {
+		return nil, nil
+	}
+	mac, err := BridgeFixedMAC(params.VNI)
+	if err != nil {
+		return nil, fmt.Errorf("computing gateway MAC for VNI %d: %w", params.VNI, err)
+	}
+	return []NetlinkOption{bridgeMACOption(mac)}, nil
+}
+
 // SetupL2VNI sets up a Layer 2 VNI in the router namespace the configurator
 // was built for. It creates the private switching bridge, its external VXLAN
 // device and the br-pe-<vni> VLAN endpoint, then connects the router-side veth
 // leg to the bridge as an untagged access port, exposing the L2 domain to the
 // default host namespace.
 func (c *VNIConfigurator) SetupL2VNI(ctx context.Context, params L2VNIParams) error {
-	if err := ipvalidation.ValidateL2GatewayIPs(params.L2GatewayIPs); err != nil {
+	endpointOptions, err := gatewayEndpointOptions(params)
+	if err != nil {
 		return fmt.Errorf("SetupL2VNI: %w", err)
-	}
-	var endpointOptions []NetlinkOption
-	if len(params.L2GatewayIPs) > 0 {
-		mac, err := BridgeFixedMAC(params.VNI)
-		if err != nil {
-			return fmt.Errorf("SetupL2VNI: failed to compute gateway MAC: %w", err)
-		}
-		// The same MAC on every node keeps the distributed gateway identity shared.
-		endpointOptions = append(endpointOptions, bridgeMACOption(mac))
 	}
 
 	bridge, endpoint, err := c.setupVNI(ctx, params.VNIParams, endpointOptions...)
@@ -263,7 +293,7 @@ func (c *VNIConfigurator) SetupL2VNI(ctx context.Context, params L2VNIParams) er
 	}
 
 	if params.HostMaster != nil {
-		if err := SetupHostMaster(ctx, c.ovsClient, params, hostVeth); err != nil {
+		if err := SetupHostMaster(ctx, c.ovsClient, params.HostMaster, params.VNI, hostVeth); err != nil {
 			return err
 		}
 	}
@@ -298,97 +328,26 @@ func (c *VNIConfigurator) setupL2VNIRouterSide(params L2VNIParams, vethName stri
 		return fmt.Errorf("failed to configure access VLAN on pe veth %s: %w", peVeth.Attrs().Name, err)
 	}
 
-	if params.VRF == "" {
-		if err := detachEndpointFromVRF(endpoint); err != nil {
-			return fmt.Errorf("failed to detach gateway endpoint %s from its VRF: %w", endpoint.Attrs().Name, err)
-		}
-	} else if err := enslaveEndpointToVRF(endpoint, params.VRF); err != nil {
-		return fmt.Errorf("failed to attach gateway endpoint %s to VRF %s: %w", endpoint.Attrs().Name, params.VRF, err)
-	}
-
-	if len(params.L2GatewayIPs) == 0 {
-		return removeL2VNIGatewayState(bridge, endpoint, params)
-	}
-
-	for _, ip := range params.L2GatewayIPs {
-		if err := AssignIPToInterface(endpoint, ip); err != nil {
-			return fmt.Errorf("failed to assign L2 gateway IP %s to %s: %w", ip, endpoint.Attrs().Name, err)
-		}
-	}
-
-	// We need a link local address to be used as source of forwarded packets.
-	// It must be different per node, and can't be derived from the anycast MAC.
-	linkLocal, err := gatewayLinkLocal(params.VTEPIP)
-	if err != nil {
-		return err
-	}
-	if err := ensureLinkLocalAddress(endpoint, linkLocal); err != nil {
-		return fmt.Errorf("failed to set gateway link-local address on %s: %w", endpoint.Attrs().Name, err)
-	}
-
-	// The gateway MAC is already set on the endpoint by the bridge MAC option.
-	mac, err := BridgeFixedMAC(params.VNI)
-	if err != nil {
-		return err
-	}
-	if err := ensureLocalFDBEntry(bridge, internalVLANID, mac); err != nil {
-		// A concurrent kernel change can cut the FDB dump short; the entry can be
-		// installed on the next reconcile.
-		if errors.Is(err, netlink.ErrDumpInterrupted) {
-			return fmt.Errorf("%w: %w", openpeerrors.ErrTransient, err)
-		}
-		return err
-	}
-	return nil
+	return c.configureL2GatewayEndpoint(endpoint, bridge, internalVLANID, params)
 }
 
-// removeL2VNIGatewayState clears the gateway configuration a reused endpoint
-// may still carry for a VNI whose gateways were removed. The gateway addresses
-// are the permanent non-link-local ones installed by a previous configuration;
-// autoconfigured addresses belong to the kernel and are left alone. Of the
-// link-locals, only the VTEP-derived one is ours.
-func removeL2VNIGatewayState(bridge *netlink.Bridge, endpoint netlink.Link, params L2VNIParams) error {
-	if err := removeAddresses(endpoint, netlink.FAMILY_ALL, permanent(), ExcludeLinkLocal()); err != nil {
-		return fmt.Errorf("removing L2 gateway addresses from %s: %w", endpoint.Attrs().Name, err)
-	}
-
-	linkLocal, err := gatewayLinkLocal(params.VTEPIP)
-	if err != nil {
-		return err
-	}
-	desired, err := netlink.ParseAddr(linkLocal)
-	if err != nil {
-		return fmt.Errorf("failed to parse gateway link-local address %s: %w", linkLocal, err)
-	}
-	if err := removeAddresses(endpoint, netlink.FAMILY_V6, onlyAddress(*desired)); err != nil {
-		return fmt.Errorf("removing gateway link-local address from %s: %w", endpoint.Attrs().Name, err)
-	}
-
-	mac, err := BridgeFixedMAC(params.VNI)
-	if err != nil {
-		return err
-	}
-	if err := removeLocalFDBEntry(bridge, internalVLANID, mac); err != nil {
-		return err
-	}
-	return nil
-}
-
-func SetupHostMaster(ctx context.Context, ovsClient *OVSClient, params L2VNIParams, hostVeth netlink.Link) error {
-	bridgeConfig := *params.HostMaster
+// SetupHostMaster attaches a host leg to its configured host master. vni only
+// names an auto-created managed bridge; trunks pass 0.
+func SetupHostMaster(ctx context.Context, ovsClient *OVSClient, bridgeConfig *HostMaster, vni int32,
+	hostVeth netlink.Link) error {
 	switch bridgeConfig.Type {
 	case OVSBridgeLinkType:
 		lowerDeviceName := ptr.Deref(bridgeConfig.Name, "")
 		if ptr.Deref(bridgeConfig.AutoCreate, false) {
-			lowerDeviceName = hostBridgeName(params.VNI)
+			lowerDeviceName = hostBridgeName(vni)
 		}
 		if err := ensureOVSBridgeAndAttach(ctx, ovsClient, lowerDeviceName, hostVeth.Attrs().Name); err != nil {
 			return fmt.Errorf("failed to ensure OVS bridge %s and attach %s: %w", lowerDeviceName, hostVeth.Attrs().Name, err)
 		}
 	case BridgeLinkType:
-		master, err := hostMaster(params.VNI, bridgeConfig)
+		master, err := hostMaster(vni, *bridgeConfig)
 		if err != nil {
-			return fmt.Errorf("SetupL2VNI: failed to get host master for VRF %s: %w", params.VRF, err)
+			return fmt.Errorf("failed to get host master: %w", err)
 		}
 		if err := linkSetMaster(hostVeth, master); err != nil {
 			return fmt.Errorf("failed to set host master %s as master of host veth %s: %w", master.Attrs().Name, hostVeth.Attrs().Name, err)
@@ -441,6 +400,9 @@ func (c *VNIConfigurator) setupVNI(ctx context.Context, params VNIParams,
 		if err := ensureVlanToVNI(c.snapshot, svd, uint32(params.VNI)); err != nil {
 			return err
 		}
+		if err := refreshBridgeMTU(bridge); err != nil {
+			return err
+		}
 		endpoint, err = ensureVLANEndpoint(c.snapshot, BridgeName(params.VNI), bridge, internalVLANID, endpointOptions...)
 		return err
 	})
@@ -450,27 +412,31 @@ func (c *VNIConfigurator) setupVNI(ctx context.Context, params VNIParams,
 	return bridge, endpoint, nil
 }
 
-// enslaveEndpointToVRF binds the VLAN endpoint to its routing domain.
-func enslaveEndpointToVRF(endpoint netlink.Link, vrfName string) error {
-	vrf, err := lookupVRF(vrfName)
+// enslaveEndpointToVRF binds the VLAN endpoint to its routing domain, or
+// detaches it when the VNI has no VRF. The endpoint was resolved during this
+// pass, so its cached master index is current and no link re-read is needed.
+func (c *VNIConfigurator) enslaveEndpointToVRF(endpoint netlink.Link, vrfName string) error {
+	if vrfName == "" {
+		if endpoint.Attrs().MasterIndex == 0 {
+			return nil
+		}
+		if err := netlink.LinkSetNoMaster(endpoint); err != nil {
+			return fmt.Errorf("detaching VLAN endpoint %s from its master: %w", endpoint.Attrs().Name, err)
+		}
+		endpoint.Attrs().MasterIndex = 0
+		return nil
+	}
+	vrf, err := c.lookupVRF(vrfName)
 	if err != nil {
 		return fmt.Errorf("could not find VRF %s for VLAN endpoint %s: %w", vrfName, endpoint.Attrs().Name, err)
 	}
-	if err := linkSetMaster(endpoint, vrf); err != nil {
-		return fmt.Errorf("failed to set VRF %s as master of VLAN endpoint %s: %w", vrfName, endpoint.Attrs().Name, err)
-	}
-	return nil
-}
-
-// detachEndpointFromVRF detaches the VLAN endpoint from its VRF master when
-// it has one.
-func detachEndpointFromVRF(endpoint netlink.Link) error {
-	if endpoint.Attrs().MasterIndex == 0 {
+	if endpoint.Attrs().MasterIndex == vrf.Attrs().Index {
 		return nil
 	}
-	if err := netlink.LinkSetNoMaster(endpoint); err != nil {
-		return fmt.Errorf("detaching VLAN endpoint %s from its master: %w", endpoint.Attrs().Name, err)
+	if err := netlink.LinkSetMaster(endpoint, vrf); err != nil {
+		return fmt.Errorf("failed to set VRF %s as master of VLAN endpoint %s: %w", vrfName, endpoint.Attrs().Name, err)
 	}
+	endpoint.Attrs().MasterIndex = vrf.Attrs().Index
 	return nil
 }
 
@@ -519,9 +485,14 @@ func removeNonConfiguredVNIs(ns netns.NsHandle, ovsClient *OVSClient, params []V
 	return RemoveNonConfiguredVNIsFromLinks(ovsClient, ns, params, hostLinks, namespaceLinks)
 }
 
-// RemoveNonConfiguredVNIsFromLinks removes the leftovers using link listings
-// the caller already took, so one reconcile lists each namespace once instead
-// of once per cleanup pass.
+// RemoveNonConfiguredVNIsFromLinks removes the leftovers using the host link
+// listing the caller already took, so one reconcile lists the host once
+// instead of once per cleanup pass. The namespace-side cleanup re-lists the
+// router namespace instead: setup runs before cleanup within a reconcile and
+// may have re-parented devices (e.g. a standalone br-pe-<vni> endpoint onto a
+// freshly created trunk bridge), so the pre-setup listing can no longer tell
+// trunk-owned endpoints apart and would delete the ones setup just attached.
+// On re-list failure the pre-setup listing is used as a fallback.
 func RemoveNonConfiguredVNIsFromLinks(
 	ovsClient *OVSClient,
 	ns netns.NsHandle,
@@ -532,8 +503,14 @@ func RemoveNonConfiguredVNIsFromLinks(
 
 	errs := removeHostSideVNIs(vnis, ovsClient, hostLinks)
 
+	namespaceLinks, err := LinksInNamespace(ns)
+	if err != nil {
+		slog.Warn("failed to re-list router namespace links; falling back to the pre-setup listing", "error", err)
+		namespaceLinks = routerLinks
+	}
+
 	if err := netnamespace.In(ns, func() error {
-		nsErrors := removeNamespaceSideVNIs(vnis, routerLinks)
+		nsErrors := removeNamespaceSideVNIs(vnis, namespaceLinks)
 		return errors.Join(nsErrors...)
 	}); err != nil {
 		errs = append(errs, err)
@@ -583,55 +560,108 @@ func joinRouterAndHostErrors(routerErr error, hostErrs []error) error {
 }
 
 func removeNamespaceSideVNIs(vnis map[int32]bool, links []netlink.Link) []error {
-	var failedDeletes []error
+	trunkBridges := trunkBridgeIndices(links)
 
-	// Delete upper devices before their parents: a previous partial deletion may
-	// already have removed some children from this snapshot.
+	// Classify every link once, then delete by category so upper devices go
+	// before their parents: a previous partial deletion may already have removed
+	// some children from this snapshot.
+	var vlanLinks, vxlanLinks, bridgeLinks []netlink.Link
+	for _, link := range links {
+		switch link.Type() {
+		case "vlan":
+			// br-pe-<vni> endpoints parented on a trunk bridge belong to the
+			// trunk's garbage collection, not this one.
+			if _, onTrunk := trunkBridges[link.Attrs().ParentIndex]; onTrunk {
+				continue
+			}
+			vlanLinks = append(vlanLinks, link)
+		case netlinkTypeFor(VXLanLinkType):
+			vxlanLinks = append(vxlanLinks, link)
+		case netlinkTypeFor(BridgeLinkType):
+			bridgeLinks = append(bridgeLinks, link)
+		}
+	}
+
+	var failedDeletes []error
 	for _, owned := range []struct {
 		kind  string
+		links []netlink.Link
 		parse func(string) (int32, error)
 	}{
 		// br-pe-<vni> VLAN endpoints.
-		{"vlan", vniFromBridgeName},
+		{"vlan", vlanLinks, vniFromBridgeName},
 		// vni<vni> external VXLAN devices.
-		{VXLanLinkType, vniFromVXLanName},
+		{VXLanLinkType, vxlanLinks, vniFromVXLanName},
 		// br-vl-<vni> switching bridges.
-		{BridgeLinkType, vniFromSwitchingBridgeName},
+		{BridgeLinkType, bridgeLinks, vniFromSwitchingBridgeName},
 	} {
-		if err := deleteLinksForType(owned.kind, vnis, links, owned.parse); err != nil {
+		if err := deleteLinksNotInKeepSet(owned.links, vnis, owned.parse, owned.kind); err != nil {
 			failedDeletes = append(failedDeletes, fmt.Errorf("remove %s links: %w", owned.kind, err))
 		}
 	}
 	return failedDeletes
 }
 
-// deleteLinks deletes all the links of the given type that do not correspond to
-// any VNI.
-func deleteLinksForType(linkType string, vnis map[int32]bool, links []netlink.Link, vniFromName func(string) (int32, error)) error {
-	deleteErrors := []error{}
-	for _, l := range links {
-		if l.Type() != netlinkTypeFor(linkType) {
+func trunkBridgeIndices(links []netlink.Link) map[int]struct{} {
+	var trunkBridges map[int]struct{}
+	for _, link := range links {
+		if _, ok := trunkIDWithPrefix(link.Attrs().Name, trunkBridgePrefix); !ok {
 			continue
 		}
+		if trunkBridges == nil {
+			trunkBridges = make(map[int]struct{})
+		}
+		trunkBridges[link.Attrs().Index] = struct{}{}
+	}
+	return trunkBridges
+}
+
+// deleteLinksNotInKeepSet deletes the links whose parsed VNI is not configured,
+// skipping links that do not belong to the router.
+func deleteLinksNotInKeepSet(
+	links []netlink.Link,
+	vnis map[int32]bool,
+	vniFromName func(string) (int32, error),
+	kind string,
+) error {
+	var deleteErrors []error
+	for _, l := range links {
 		vni, err := vniFromName(l.Attrs().Name)
 		if errors.As(err, &NotRouterInterfaceError{}) {
-			// not a router interface, skip
 			continue
 		}
 		if err != nil {
-			deleteErrors = append(deleteErrors, fmt.Errorf("remove non configured vnis: failed to get vni for %s %w", linkType, err))
+			deleteErrors = append(deleteErrors, fmt.Errorf(
+				"remove non configured vnis: failed to get vni for %s %w", kind, err))
 			continue
 		}
 		if _, ok := vnis[vni]; ok {
 			continue
 		}
 		if err := netlink.LinkDel(l); err != nil {
-			deleteErrors = append(deleteErrors, fmt.Errorf("remove non configured vnis: failed to delete %s %s %w", linkType, l.Attrs().Name, err))
+			deleteErrors = append(deleteErrors, fmt.Errorf(
+				"remove non configured vnis: failed to delete %s %s %w", kind, l.Attrs().Name, err))
 			continue
 		}
 	}
-
 	return errors.Join(deleteErrors...)
+}
+
+// deleteLinksForType deletes all the links of the given type that do not
+// correspond to any VNI.
+func deleteLinksForType(
+	linkType string,
+	vnis map[int32]bool,
+	links []netlink.Link,
+	vniFromName func(string) (int32, error),
+) error {
+	ofType := make([]netlink.Link, 0, len(links))
+	for _, l := range links {
+		if l.Type() == netlinkTypeFor(linkType) {
+			ofType = append(ofType, l)
+		}
+	}
+	return deleteLinksNotInKeepSet(ofType, vnis, vniFromName, linkType)
 }
 
 // netlinkTypeFor maps API link type names to netlink link type names.
@@ -799,18 +829,35 @@ func detachOurPortsFromBridge(ctx context.Context, ovs libovsclient.Client, brid
 		return !configuredVNIs[vni]
 	}
 
-	ops, err := removePortsFromBridge(ctx, ovs, bridge, filter)
+	detached, err := detachPortsFromBridge(ctx, ovs, bridge, filter)
 	if err != nil {
 		return err
 	}
-	if len(ops) == 0 {
-		return nil
-	}
-	slog.Info("detaching veth ports from non-managed OVS bridge", "bridge", bridge.Name)
-	if _, err := ovs.Transact(ctx, ops...); err != nil {
-		return fmt.Errorf("failed to detach ports from bridge %s: %w", bridge.Name, err)
+	if detached {
+		slog.Info("detaching veth ports from non-managed OVS bridge", "bridge", bridge.Name)
 	}
 	return nil
+}
+
+// detachPortsFromBridge removes from bridge every port matching filter and
+// reports whether anything was detached.
+func detachPortsFromBridge(ctx context.Context, ovs libovsclient.Client, bridge ovsmodel.Bridge,
+	filter func(*ovsmodel.Port) bool) (bool, error) {
+	ops, err := removePortsFromBridge(ctx, ovs, bridge, filter)
+	if err != nil {
+		return false, err
+	}
+	if len(ops) == 0 {
+		return false, nil
+	}
+	result, err := ovs.Transact(ctx, ops...)
+	if err != nil {
+		return false, fmt.Errorf("failed to detach ports from bridge %s: %w", bridge.Name, err)
+	}
+	if _, err := ovsdb.CheckOperationResults(result, ops); err != nil {
+		return false, fmt.Errorf("failed to detach ports from bridge %s: %w", bridge.Name, err)
+	}
+	return true, nil
 }
 
 func hostMaster(vni int32, m HostMaster) (netlink.Link, error) {
@@ -836,4 +883,203 @@ func tunnelEndpointIndex(snapshot *kernelSnapshot) (int, error) {
 		return 0, fmt.Errorf("failed looking for vtep interface %s", TunnelLoopback)
 	}
 	return tunnelEndpoint.Attrs().Index, nil
+}
+
+// configureL2GatewayEndpoint gives the br-pe-<vni> endpoint its gateway
+// identity: VRF membership, gateway addresses, the anycast MAC and the local
+// FDB entry that makes the MAC resolvable on the switching bridge. Using the
+// same MAC on every node keeps the distributed gateway identity shared. A VNI
+// without gateways has any stale gateway state cleared instead. vid selects the
+// endpoint's VLAN on bridge: the internal VLAN for a standalone VNI, the trunk
+// tag for a trunk-attached one.
+func (c *VNIConfigurator) configureL2GatewayEndpoint(endpoint netlink.Link, bridge *netlink.Bridge, vid uint16,
+	params L2VNIParams) error {
+	if err := c.enslaveEndpointToVRF(endpoint, params.VRF); err != nil {
+		return fmt.Errorf("failed to attach gateway endpoint %s to VRF %s: %w", endpoint.Attrs().Name, params.VRF, err)
+	}
+
+	if len(params.L2GatewayIPs) > 0 {
+		if err := ensureBridgeFixedMacAddress(endpoint, params.VNI); err != nil {
+			return fmt.Errorf("failed to set gateway MAC address on %s: %w", endpoint.Attrs().Name, err)
+		}
+	}
+
+	// The kernel probes a stale IPv6 neighbor with a solicitation sourced from
+	// the interface's link-local address: a forwarded packet's source belongs to
+	// another host, so it cannot be used. Without the link-local the solicitation
+	// is dropped and the neighbor goes FAILED, withdrawing its Type-2 route. The
+	// anycast MAC cannot derive a unique link-local, hence the VTEP-derived one.
+	linkLocal, err := gatewayLinkLocal(params.VTEPIP)
+	if err != nil {
+		return err
+	}
+	if err := convergeL2GatewayAddresses(endpoint, params.L2GatewayIPs, linkLocal); err != nil {
+		return fmt.Errorf("failed to converge gateway addresses on %s: %w", endpoint.Attrs().Name, err)
+	}
+	// A gateway-less endpoint cannot forward between domains, so keep
+	// forwarding off; with gateways, undo a previous disable or the
+	// per-interface value keeps winning over conf/all/forwarding and the
+	// gateway black-holes traffic.
+	forwarding := []sysctl.Sysctl{
+		sysctl.DisableIPv4Forwarding(endpoint.Attrs().Name),
+		sysctl.DisableIPv6Forwarding(endpoint.Attrs().Name),
+	}
+	if len(params.L2GatewayIPs) > 0 {
+		forwarding = []sysctl.Sysctl{
+			sysctl.EnableIPv4Forwarding(endpoint.Attrs().Name),
+			sysctl.EnableIPv6Forwarding(endpoint.Attrs().Name),
+		}
+	}
+	if err := sysctl.Ensure(forwarding...); err != nil {
+		return err
+	}
+
+	mac, err := BridgeFixedMAC(params.VNI)
+	if err != nil {
+		return err
+	}
+	if len(params.L2GatewayIPs) == 0 {
+		return removeGatewayFDB(c, bridge, vid, mac)
+	}
+	if err := c.fdb.Ensure(bridge, vid, mac); err != nil {
+		// A concurrent kernel change can cut the FDB dump short; the entry can be
+		// installed on the next reconcile.
+		if errors.Is(err, netlink.ErrDumpInterrupted) {
+			return fmt.Errorf("%w: %w", openpeerrors.ErrTransient, err)
+		}
+		return err
+	}
+	return nil
+}
+
+// removeGatewayFDB removes the anycast MAC's FDB entry for a gateway-less
+// endpoint. A concurrent kernel change can cut the FDB dump short; the entry
+// can be removed on the next reconcile.
+func removeGatewayFDB(c *VNIConfigurator, bridge *netlink.Bridge, vid uint16, mac net.HardwareAddr) error {
+	if err := c.fdb.Remove(bridge, vid, mac); err != nil {
+		if errors.Is(err, netlink.ErrDumpInterrupted) {
+			return fmt.Errorf("%w: %w", openpeerrors.ErrTransient, err)
+		}
+		return err
+	}
+	return nil
+}
+
+// convergeL2GatewayAddresses converges endpoint's addresses. It lists the
+// link's addresses once and only re-lists if it removed any. With gateways, it adds the missing gateway IPs, removes permanent
+// non-gateway addresses a previous configuration left behind and keeps exactly
+// the VTEP-derived link-local; without gateways, it removes the permanent
+// non-link-local addresses and the VTEP-derived link-local a previous
+// configuration left behind.
+func convergeL2GatewayAddresses(link netlink.Link, gatewayIPs []string, linkLocal string) error {
+	addresses, err := addrList(link, netlink.FAMILY_ALL)
+	if err != nil {
+		return fmt.Errorf("listing addresses on %s: %w", link.Attrs().Name, err)
+	}
+	desiredLinkLocal, err := netlink.ParseAddr(linkLocal)
+	if err != nil {
+		return fmt.Errorf("failed to parse gateway link-local address %s: %w", linkLocal, err)
+	}
+
+	if len(gatewayIPs) == 0 {
+		return clearL2GatewayAddresses(link, addresses, desiredLinkLocal)
+	}
+
+	desired := make([]netlink.Addr, 0, len(gatewayIPs))
+	for _, ip := range gatewayIPs {
+		parsed, err := netlink.ParseAddr(ip)
+		if err != nil {
+			return fmt.Errorf("failed to parse gateway address %s: %w", ip, err)
+		}
+		desired = append(desired, *parsed)
+	}
+	// Remove obsolete addresses first: deleting the old primary IPv4 gateway
+	// can also drop the desired replacement installed earlier in the same
+	// converge, so deletions must happen before the desired addresses are
+	// (re)installed.
+	deleted, err := removeObsoleteL2GatewayAddresses(link, addresses, desired, desiredLinkLocal)
+	if err != nil {
+		return err
+	}
+	// Only deletions can invalidate the listing (the kernel may drop an
+	// address as a side effect of removing another one), so pay a re-listing
+	// only when one happened; otherwise the listing above is still accurate.
+	if deleted {
+		addresses, err = addrList(link, netlink.FAMILY_ALL)
+		if err != nil {
+			return fmt.Errorf("listing addresses on %s: %w", link.Attrs().Name, err)
+		}
+	}
+	for i := range desired {
+		if err := addAddressIfMissing(link, &addresses, desired[i]); err != nil {
+			return fmt.Errorf("assigning L2 gateway IP %s to %s: %w", desired[i].IPNet, link.Attrs().Name, err)
+		}
+	}
+	return addAddressIfMissing(link, &addresses, *desiredLinkLocal)
+}
+
+// clearL2GatewayAddresses removes the addresses a previous gateway configuration
+// left behind on a gateway-less endpoint: the permanent non-link-local addresses
+// and the VTEP-derived link-local.
+func clearL2GatewayAddresses(link netlink.Link, addresses []netlink.Addr, desiredLinkLocal *netlink.Addr) error {
+	for _, addr := range addresses {
+		remove := matchesAddressFilters(addr, []AddressFilter{permanent(), ExcludeLinkLocal()}) ||
+			matchesAddressFilters(addr, []AddressFilter{onlyAddress(*desiredLinkLocal)})
+		if !remove {
+			continue
+		}
+		if err := netlink.AddrDel(link, &addr); err != nil {
+			return fmt.Errorf("removing address %s from %s: %w", addr.IPNet, link.Attrs().Name, err)
+		}
+	}
+	return nil
+}
+
+// removeObsoleteL2GatewayAddresses removes from link the addresses a previous
+// configuration left behind that conflict with desired: any permanent
+// non-link-local address that is not a desired gateway (the endpoint is owned
+// by this converge, and a stale anycast address would black-hole traffic
+// forever) and any link-local other than the VTEP-derived desiredLinkLocal. It
+// reports whether anything was deleted.
+func removeObsoleteL2GatewayAddresses(link netlink.Link, addresses []netlink.Addr, desired []netlink.Addr, desiredLinkLocal *netlink.Addr) (bool, error) {
+	deleted := false
+	for _, addr := range addresses {
+		if !matchesAddressFilters(addr, []AddressFilter{permanent(), ExcludeLinkLocal()}) {
+			continue
+		}
+		if slices.ContainsFunc(desired, func(desiredAddr netlink.Addr) bool {
+			return sameAddress(desiredAddr, addr)
+		}) {
+			continue
+		}
+		if err := netlink.AddrDel(link, &addr); err != nil {
+			return false, fmt.Errorf("removing stale gateway address %s from %s: %w", addr.IPNet, link.Attrs().Name, err)
+		}
+		deleted = true
+	}
+	for _, addr := range addresses {
+		if !matchesAddressFilters(addr, []AddressFilter{onlyLinkLocal(), excludeAddress(*desiredLinkLocal)}) {
+			continue
+		}
+		if err := netlink.AddrDel(link, &addr); err != nil {
+			return false, fmt.Errorf("removing address %s from %s: %w", addr.IPNet, link.Attrs().Name, err)
+		}
+		deleted = true
+	}
+	return deleted, nil
+}
+
+func (c *VNIConfigurator) lookupVRF(name string) (*netlink.Vrf, error) {
+	if vrf, ok := c.vrfLinks[name]; ok {
+		return vrf, nil
+	}
+	vrf, err := lookupVRF(name)
+	if err != nil {
+		return nil, err
+	}
+	if c.vrfLinks == nil {
+		c.vrfLinks = map[string]*netlink.Vrf{}
+	}
+	c.vrfLinks[name] = vrf
+	return vrf, nil
 }
