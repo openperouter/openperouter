@@ -153,9 +153,8 @@ func TestFakeReloadHelper(t *testing.T) {
 		args = args[1:]
 	}
 
-	// vtysh calls are invoked as "-c <command>". The reload tests never have
-	// ISIS in the running config, so return an empty running config and let the
-	// stale-ISIS teardown short-circuit.
+	// vtysh calls are invoked as "-c <command>". The reload tests never trigger
+	// clearStale* helpers, so let the stale-state teardown short-circuit.
 	if len(args) > 0 && args[0] == "-c" {
 		os.Exit(0)
 	}
@@ -1343,15 +1342,48 @@ func TestUpdate(t *testing.T) {
 		}
 	}
 
+	// settleFn is needed to work around known bgpd crashes, such as null pointer exceptions.
+	// For example, test TestUpdate/add_and_then_remove_ISISAdvertisePassiveOnly triggers this condition with FRR 10.7.1.
+	// Sleep for 1 second before initial check of daemons should be enough to give FRR time to reload and trigger crashes.
+	settleFn := func(t *testing.T) {
+		if err := wait.PollUntilContextTimeout(context.TODO(), time.Second, 120*time.Second, false,
+			func(ctx context.Context) (bool, error) {
+				return checkDaemonsRunning(t), nil
+			}); err != nil {
+			t.Fatalf("check daemons running failed, err: %q", err)
+		}
+	}
+
 	dockertest.TestWithDockerT(t, func(t *testing.T) {
 		for _, tc := range tcs {
-			t.Run(fmt.Sprintf("add %s", tc.name), func(t *testing.T) {
+			// stateBeforeTransition holds the running config the first reload of
+			// tc.before produces. Reloading tc.before again after the full
+			// before -> after -> before transition must yield the same running
+			// config; a difference means the reload left state behind (and usually indicates an issue
+			// with FRR that we need to address in OpenPERouter).
+			var stateBeforeTransition string
+			t.Run(fmt.Sprintf("add and then remove %s", tc.name), func(t *testing.T) {
+				t.Log("adding before configuration (baseline)")
 				reloadFn(t, tc.before)
+				settleFn(t)
+				stateBeforeTransition = showRunningConfig(t)
+
+				t.Log("transitioning to after configuration")
 				reloadFn(t, tc.after)
-			})
-			t.Run(fmt.Sprintf("remove %s", tc.name), func(t *testing.T) {
-				reloadFn(t, tc.after)
+				settleFn(t)
+
+				t.Log("transitioning back to before (baseline) configuration")
 				reloadFn(t, tc.before)
+				settleFn(t)
+				stateAfterTransition := showRunningConfig(t)
+
+				t.Log("comparing baseline configuration with configuration after transition")
+				if stateAfterTransition != stateBeforeTransition {
+					t.Fatalf(
+						"running config differs after the before -> after -> before transition\nbefore:\n%s\nafter:\n%s",
+						stateBeforeTransition, stateAfterTransition,
+					)
+				}
 			})
 		}
 	})
@@ -1462,6 +1494,70 @@ func TestFabricTransitReload(t *testing.T) {
 			}
 		}
 	})
+}
+
+// showRunningConfig returns the running config of the FRR test container
+// without `vrf` stanzas. frr-reload.py leaves empty `vrf` stanzas behind and
+// a VRF that is still active (its host network device exists) cannot be
+// deleted, so the leftovers are accepted in production; drop them here to
+// keep the baseline comparison meaningful.
+func showRunningConfig(t *testing.T) string {
+	running, err := dockertest.RunVtysh("show running-config")
+	if err != nil {
+		t.Fatalf("failed to read the running config: %s", err)
+	}
+	return withoutVRFStanzas(running)
+}
+
+// withoutVRFStanzas drops the `vrf <name>` stanza together with
+// the trailing `!` line vtysh prints, so leftover empty VRF stanzas do
+// not show up in the comparison.
+func withoutVRFStanzas(config string) string {
+	filtered := []string{}
+	inStanza := false
+	lines := strings.Split(config, "\n")
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(trimmed, "vrf ") {
+			inStanza = true
+			continue
+		}
+		if strings.HasPrefix(trimmed, "exit-vrf") {
+			inStanza = false
+			// VRF always adds a line with an empty comment "!", so skip that one.
+			i++
+			continue
+		}
+		if inStanza {
+			continue
+		}
+		filtered = append(filtered, lines[i])
+	}
+	return strings.Join(filtered, "\n")
+}
+
+// showDaemons returns the list of running daemons.
+func showDaemons(t *testing.T) string {
+	running, err := dockertest.RunVtysh("show daemons")
+	if err != nil {
+		t.Fatalf("failed to read the running config: %s", err)
+	}
+	return running
+}
+
+// checkDaemonsRunning returns true if all daemons from dockertest.StartedDaemons are running.
+func checkDaemonsRunning(t *testing.T) bool {
+	t.Log("checking if all FRR daemons are running")
+	allDaemonsRunning := true
+	daemons := showDaemons(t)
+	for _, expectedDaemon := range dockertest.StartedDaemons {
+		if !strings.Contains(daemons, expectedDaemon) {
+			t.Logf("WARNING: could not find expected daemon %q in list of running daemons, indicative of daemon crash",
+				expectedDaemon)
+			allDaemonsRunning = false
+		}
+	}
+	return allDaemonsRunning
 }
 
 // helper function that redirects the execution to a mock process implemented by

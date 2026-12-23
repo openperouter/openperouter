@@ -5,10 +5,17 @@ package frrconfig
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+
+	"github.com/openperouter/openperouter/internal/frr"
+)
+
+const (
+	maxErrMsgLen = 100
 )
 
 func UpdaterForSocket(socketPath, configFile string) func(context.Context, string) error {
@@ -34,10 +41,23 @@ func UpdaterForSocket(socketPath, configFile string) func(context.Context, strin
 					slog.ErrorContext(ctx, "failed to close res body", "error", err)
 				}
 			}()
-			if res.StatusCode != http.StatusOK {
-				return fmt.Errorf("failed to reload against socket %s, status %d", socketPath, res.StatusCode)
+
+			if res.StatusCode == http.StatusOK {
+				return nil
 			}
-			return nil
+
+			var errMsg string
+			body, err := io.ReadAll(res.Body)
+			if err == nil {
+				errMsg = frr.RedactPasswords(string(body))
+			} else {
+				errMsg = fmt.Sprintf("error reading response body, err: %q", err)
+			}
+			if len(errMsg) > maxErrMsgLen {
+				errMsg = errMsg[:maxErrMsgLen]
+			}
+			return fmt.Errorf("failed to reload against socket %s, status %d, msg: %q",
+				socketPath, res.StatusCode, errMsg)
 		}
 
 		slog.InfoContext(ctx, "updater writing frr file", "file", configFile)
