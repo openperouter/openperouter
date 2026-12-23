@@ -214,8 +214,53 @@ spec:
 The controller invokes the plugin with `CNI_IFNAME` set to
 `interfaceName` (defaults to `net1`) and the router network namespace as
 the target. The plugin binaries are looked up in the directories passed
-via the controller's `--cni-plugin-dirs` flag; a set of reference plugins is
-bundled in the controller image.
+via the controller's `--cni-plugin-dirs` flag; a set of reference plugins
+(`macvlan`, `ipvlan`, `static` and `dhcp`) is bundled in the controller image.
+
+#### Using your own CNI plugins
+
+Plugins that are not bundled can be provided from the host. With the Helm
+chart, mount the directory that contains the binaries into the controller and
+add it to `cniPluginDirs`:
+
+```yaml
+openperouter:
+  controller:
+    cniPluginDirs:
+      - /opt/openperouter/cni/bin/
+      - /opt/extra-cni/bin/
+    extraHostPathMounts:
+      - name: extra-cni
+        hostPath: /opt/cni/bin
+        mountPath: /opt/extra-cni/bin
+        type: Directory
+        readOnly: true
+```
+
+The directory of the bundled plugins is always searched first, so a bundled
+plugin takes precedence over one with the same name in another directory. Keep
+the directory mounted for as long as an Underlay uses one of its plugins: the
+controller also needs the binary to remove the interface. The binaries must be
+able to run inside the controller container: prefer statically linked ones,
+such as those of the
+[containernetworking/plugins](https://github.com/containernetworking/plugins/releases)
+releases.
+
+For example, the `vlan` plugin provides an underlay over a tagged interface:
+
+```yaml
+rawConfig:
+  cniVersion: "1.0.0"
+  name: vlan-underlay
+  plugins:
+    - type: vlan
+      master: bond0
+      vlanId: 20
+      ipam:
+        type: static
+        addresses:
+          - address: 192.168.11.10/24
+```
 
 #### DHCP IPAM
 
