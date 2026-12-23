@@ -85,11 +85,18 @@ openperouter:
     healthProbePort: 9081
     # -- CNI plugin binary directories. The default matches the path baked into
     # the controller image. Override only to use externally-provided binaries
-    # (e.g. host-mounted).
+    # (e.g. host-mounted through extraHostPathMounts). The directory of the
+    # bundled plugins is always searched first.
     cniPluginDirs:
       - "/opt/openperouter/cni/bin/"
     # -- CNI cache directory for persistent CNI state across pod restarts
     cniCacheDir: "/var/lib/openperouter/cni/cache"
+    # -- Additional host paths to mount into the controller container, for
+    # example a directory of user-provided CNI plugin binaries. Each entry takes
+    # name, hostPath and mountPath, and optionally type (a hostPath volume type)
+    # and readOnly (defaults to false). Add the mountPath of CNI plugins to
+    # cniPluginDirs.
+    extraHostPathMounts: []
   nodemarker:
     # -- Resources of the nodemarker container, which allocates node indexes.
     resources:

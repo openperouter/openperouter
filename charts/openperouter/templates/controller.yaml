@@ -144,6 +144,13 @@ spec:
         - mountPath: /var/run/grout
           name: grout-socket
         {{- end }}
+        {{- range .Values.openperouter.controller.extraHostPathMounts }}
+        - mountPath: {{ .mountPath | quote }}
+          name: {{ .name | quote }}
+          {{- if .readOnly }}
+          readOnly: true
+          {{- end }}
+        {{- end }}
       hostNetwork: true
       hostPID: true
       {{- with .Values.openperouter.nodeSelector }}
@@ -186,5 +193,13 @@ spec:
         hostPath:
           path: /var/run/openperouter/grout
           type: DirectoryOrCreate
+      {{- end }}
+      {{- range .Values.openperouter.controller.extraHostPathMounts }}
+      - name: {{ .name | quote }}
+        hostPath:
+          path: {{ .hostPath | quote }}
+          {{- with .type }}
+          type: {{ . }}
+          {{- end }}
       {{- end }}
 {{- end }}

@@ -239,7 +239,7 @@
           },
           "controller": {
             "type": "object",
-            "description": "Resource requests and limits for the controller container.",
+            "description": "Configuration of the controller.",
             "properties": {
               "resources": {
                 "type": "object",
@@ -265,6 +265,57 @@
                   }
                 },
                 "default": {}
+              },
+              "extraHostPathMounts": {
+                "type": "array",
+                "description": "Additional host paths to mount into the controller container.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": "Name of the volume. Must be unique within the pod.",
+                      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                      "maxLength": 63
+                    },
+                    "hostPath": {
+                      "type": "string",
+                      "description": "Absolute path on the host.",
+                      "pattern": "^/"
+                    },
+                    "mountPath": {
+                      "type": "string",
+                      "description": "Absolute path in the controller container.",
+                      "pattern": "^/"
+                    },
+                    "type": {
+                      "type": "string",
+                      "description": "Type of the hostPath volume. No check is done before mounting when it is empty.",
+                      "enum": [
+                        "",
+                        "DirectoryOrCreate",
+                        "Directory",
+                        "FileOrCreate",
+                        "File",
+                        "Socket",
+                        "CharDevice",
+                        "BlockDevice"
+                      ]
+                    },
+                    "readOnly": {
+                      "type": "boolean",
+                      "description": "Mount the path read-only.",
+                      "default": false
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "hostPath",
+                    "mountPath"
+                  ],
+                  "additionalProperties": false
+                },
+                "default": []
               }
             },
             "default": {}
