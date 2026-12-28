@@ -20,7 +20,7 @@ Volume=frr-sockets.volume:/var/run/frr:Z
 Volume=/etc/containers/systemd/openperouter/frr/daemons:/etc/frr/daemons:ro,z
 PodmanArgs=--pidfile=/etc/perouter/frr/frr.pid
 Entrypoint=/bin/bash
-Exec=-c "chmod -R a+rw /var/run/frr && exec /sbin/tini -- /usr/lib/frr/docker-start"
+Exec=-c "rm -f /var/run/frr/*.pid && chmod -R a+rw /var/run/frr && exec /sbin/tini -- /usr/lib/frr/docker-start"
 HealthCmd=wget -qO- http://127.0.0.1:9080/healthz || exit 1
 HealthStartPeriod=120s
 HealthInterval=20s
