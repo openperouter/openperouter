@@ -3202,6 +3202,10 @@ spec:
               exit 1
             fi
           done
+          # /var/run/frr outlives the container and a reboot of the node. A leftover pid
+          # file can name a live thread of another container of this pod (shared PID
+          # namespace), and FRR would wait for it to stop until watchfrr gives up.
+          rm -f /var/run/frr/*.pid
           exec nsenter --net=/var/run/netns/perouter /sbin/tini -- /usr/lib/frr/docker-start
         env:
         - name: TINI_SUBREAPER
